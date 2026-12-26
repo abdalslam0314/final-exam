@@ -331,7 +331,15 @@
         }
       };
       walk(tpl.content);
-      return tpl.innerHTML;
+      // Remove redundant empty spans & compact whitespace to drastically reduce Firebase/data.json size
+      let out = tpl.innerHTML;
+      out = out.replace(/<span>\s*<\/span>/gi, '');
+      out = out.replace(/font-family\s*:\s*(?:&quot;|"|')?(?:Times New Roman|DejaVu Sans|Symbol|Calibri|Cambria|Segoe UI|Arial|serif)(?:&quot;|"|')?(?:\s*,\s*(?:&quot;|"|')?(?:serif|sans-serif|monospace)(?:&quot;|"|')?)?\s*;?/gi, '');
+      out = out.replace(/<p[^>]*>\s*(?:&nbsp;|\u00a0|<br\s*\/?>)*\s*<\/p>/gi, '');
+      out = out.replace(/<span[^>]*>\s*<\/span>/gi, '');
+      out = out.replace(/style="\s*"/gi, '');
+      out = out.replace(/\r?\n\s*/g, ' ');
+      return out.trim();
     } catch (e) {
       return escapeHtml(dirtyHtml);
     }
@@ -500,6 +508,8 @@
         facultyTitle: 'كلية علوم الرياضة',
         subtitle: 'الفرقة الثالثة • قسم التدريب الرياضي',
         telegramUsername: 'abdalslammostafa',
+        telegramGroupUrl: 'https://t.me/abdalslammostafa',
+        telegramPopupMsg: 'انضم الآن لمجموعة تيليجرام لمتابعة أحدث الملخصات ومواعيد الامتحانات والإشعارات المهمة أولاً بأول!',
         telegramMessage: 'واجهت خطأ أو مشكلة في الموقع؟ تواصل معنا مباشرة عبر تيليجرام وسنعمل على حلها فوراً.'
       },
       courses: [
@@ -979,16 +989,49 @@
     return true;
   }
 
+  let _staticDataChecked = false;
+  async function loadStaticDataJsonIfAvailable() {
+    if (_staticDataChecked) return false;
+    _staticDataChecked = true;
+    try {
+      const bucket = Math.floor(Date.now() / 300000); // 5-min cache bucket on GitHub CDN (0 MB Firebase!)
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3500);
+      const res = await fetch(`./data.json?v=${bucket}`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) return false;
+      const staticData = await res.json();
+      if (!staticData || !Array.isArray(staticData.courses)) return false;
+      const staticVer = Number(staticData._version) || 1;
+      const localVer = Number(storageGet(STORAGE_KEY_DATA_VER, 0)) || 0;
+      if (staticVer >= localVer) {
+        staticData.courses.forEach(normalizeTarget);
+        if (Array.isArray(staticData.individualSports)) staticData.individualSports.forEach(normalizeTarget);
+        else staticData.individualSports = [];
+        appData = staticData;
+        storageSet(STORAGE_KEY_DATA, appData);
+        storageSet(STORAGE_KEY_DATA_VER, staticVer);
+        return true;
+      }
+    } catch (e) {
+      // No data.json file on server yet — fall back smoothly to Firebase/local
+    }
+    return false;
+  }
+
   async function syncFromCloud(rerenderIfChanged = true, forceFull = false) {
     if (!getFirebaseUrl()) return;
     if (!forceFull && document.hidden) return;
 
     let changed = false;
 
-    // 1. Check tiny ~15-byte version number first before downloading full portalData
+    // 0. Try free GitHub Pages data.json first (0 MB Firebase download!)
+    if (!forceFull && (await loadStaticDataJsonIfAvailable())) changed = true;
+
+    // 1. Check tiny ~15-byte version number first before downloading full portalData from Firebase
     const localVer = Number(storageGet(STORAGE_KEY_DATA_VER, 0)) || 0;
     const remoteVer = await cloudGet('dataVersion');
-    const needFullData = forceFull || (remoteVer !== null && Number(remoteVer) !== localVer) || (remoteVer === null && localVer === 0);
+    const needFullData = forceFull || (remoteVer !== null && Number(remoteVer) > localVer) || (remoteVer === null && localVer === 0);
 
     if (needFullData) {
       const remoteData = await cloudGet('portalData');
@@ -1065,13 +1108,289 @@
     catch (e) { return iso; }
   }
 
+
+  // --- Dark/Light Theme ---
+  const STORAGE_KEY_THEME = 'fsp_sport_portal_theme_v1';
+  const STORAGE_KEY_PROG = 'fsp_sport_portal_progress_v1';
+  const STORAGE_KEY_TG_DISMISSED = 'fsp_tg_popup_dismissed_v1';
+  let _chapterCountdownInterval = null;
+  let _tgPopupShownThisSession = false;
+
+  function isDarkTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'dark';
+  }
+  function updateThemeButtonsUI() {
+    const dark = isDarkTheme();
+    const btn = document.getElementById('btn-theme-toggle');
+    if (btn) {
+      btn.innerHTML = `<i data-lucide="${dark ? 'sun' : 'moon'}" class="w-4 h-4"></i>`;
+      btn.setAttribute('title', dark ? 'التبديل للوضع الفاتح' : 'التبديل للوضع الداكن');
+    }
+    try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+  }
+  function toggleTheme() {
+    const nextDark = !isDarkTheme();
+    if (nextDark) document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    try { localStorage.setItem(STORAGE_KEY_THEME, nextDark ? 'dark' : 'light'); } catch (e) {}
+    updateThemeButtonsUI();
+  }
+  const _themeBtn = document.getElementById('btn-theme-toggle');
+  if (_themeBtn) _themeBtn.addEventListener('click', toggleTheme);
+
+  // --- Safe Telegram Group URL & Popup ---
+  function getTelegramGroupUrl() {
+    const raw = String(appData.settings.telegramGroupUrl || '').trim();
+    if (/^https:\/\/t\.me\/[a-zA-Z0-9_+\/-]+$/i.test(raw)) return raw;
+    const h = Sec.sanitizeTelegramHandle(appData.settings.telegramUsername || 'abdalslammostafa');
+    return `https://t.me/${h}`;
+  }
+  function updateFloatingTelegramBtn() {
+    const btn = document.getElementById('floating-tg-btn');
+    if (!btn) return;
+    btn.href = getTelegramGroupUrl();
+    if (currentUser && navState.view === 'home' && !checkBlockedState()) btn.classList.remove('hidden');
+    else btn.classList.add('hidden');
+  }
+  function simpleHashStr(str) {
+    let h = 0; const s = String(str || '');
+    for (let i = 0; i < s.length; i++) { h = ((h << 5) - h) + s.charCodeAt(i); h |= 0; }
+    return String(h);
+  }
+  function maybeShowTelegramGroupPopup() {
+    if (_tgPopupShownThisSession || !currentUser || navState.view !== 'home' || checkBlockedState()) return;
+    const msg = String(appData.settings.telegramPopupMsg || '').trim();
+    if (!msg) return;
+    const msgKey = simpleHashStr(msg);
+    try { if (localStorage.getItem(STORAGE_KEY_TG_DISMISSED) === '1') return; } catch (e) {}
+    _tgPopupShownThisSession = true;
+    const url = getTelegramGroupUrl();
+    openModal(`
+      <div class="text-center space-y-4">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-[#229ED9] text-white flex items-center justify-center shadow-lg">
+          <svg viewBox="0 0 24 24" class="w-8 h-8 fill-current"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+        </div>
+        <h3 class="text-lg font-extrabold text-slate-900">انضم لمجموعة تيليجرام</h3>
+        <p class="text-sm text-slate-600 leading-relaxed">${escapeHtml(msg)}</p>
+        <label class="inline-flex items-center justify-center gap-2 text-xs font-bold text-slate-500 cursor-pointer">
+          <input id="tg-popup-dontshow" type="checkbox" class="w-4 h-4 rounded" />
+          <span>لا تظهر مرة أخرى</span>
+        </label>
+        <div class="flex items-center gap-2.5 pt-1">
+          <a id="tg-popup-join" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 rounded-xl bg-[#229ED9] hover:bg-[#1b8ec4] text-white font-extrabold text-sm text-center shadow">انضمام</a>
+          <button type="button" id="tg-popup-cancel" class="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm">إلغاء</button>
+        </div>
+      </div>
+    `);
+    const saveDismiss = () => {
+      const cb = document.getElementById('tg-popup-dontshow');
+      if (cb && cb.checked) { try { localStorage.setItem(STORAGE_KEY_TG_DISMISSED, '1'); } catch (e) {} }
+    };
+    const joinBtn = document.getElementById('tg-popup-join');
+    const cancelBtn = document.getElementById('tg-popup-cancel');
+    if (joinBtn) joinBtn.addEventListener('click', () => { saveDismiss(); setTimeout(closeModal, 120); });
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { saveDismiss(); closeModal(); });
+  }
+
+  // --- Fisher-Yates Shuffle (for questions) ---
+  function shuffleArray(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
+  }
+
+  // --- Arabic Exam Schedule & Lightweight 120Hz Countdown Helpers ---
+  function formatArabicExamSchedule(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    try {
+      const day = d.toLocaleDateString('ar-EG', { weekday: 'long' });
+      const dateStr = d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' });
+      const timeStr = d.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' });
+      return `${day} ${dateStr} • ${timeStr}`;
+    } catch (e) {
+      return d.toLocaleString('ar-EG');
+    }
+  }
+  function isScheduledLocked(item) {
+    if (!item) return false;
+    if (item.locked) return true;
+    if (item.openAt) {
+      const openTs = new Date(item.openAt).getTime();
+      if (!isNaN(openTs) && Date.now() < openTs) return true;
+    }
+    return false;
+  }
+  function formatCountdownParts(ms) {
+    if (ms <= 0) return null;
+    const totalSec = Math.floor(ms / 1000);
+    const days = Math.floor(totalSec / 86400);
+    const hrs = Math.floor((totalSec % 86400) / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    const ar = days > 0 ? `${days} يوم ${pad(hrs)}س ${pad(mins)}د` : `${pad(hrs)}س ${pad(mins)}د ${pad(secs)}ث`;
+    const en = days > 0 ? `${days}d ${pad(hrs)}h ${pad(mins)}m` : `${pad(hrs)}h ${pad(mins)}m ${pad(secs)}s`;
+    return { ar, en };
+  }
+  function clearChapterCountdown() {
+    if (_chapterCountdownInterval) { clearInterval(_chapterCountdownInterval); _chapterCountdownInterval = null; }
+  }
+  function startCourseCountdowns() {
+    clearChapterCountdown();
+    const nodes = document.querySelectorAll('[data-countdown-iso]');
+    if (!nodes.length) return;
+    const tick = () => {
+      const liveNodes = document.querySelectorAll('[data-countdown-iso]');
+      if (!liveNodes.length) { clearChapterCountdown(); return; }
+      const now = Date.now();
+      liveNodes.forEach((el) => {
+        const ts = new Date(el.getAttribute('data-countdown-iso')).getTime();
+        if (isNaN(ts)) return;
+        const parts = formatCountdownParts(ts - now);
+        if (!parts) {
+          el.innerHTML = '<bdi dir="rtl">بدأ الموعد</bdi> <span class="opacity-60">•</span> <bdi dir="ltr">Started</bdi>';
+        } else {
+          el.innerHTML = `<bdi dir="rtl">${parts.ar}</bdi> <span class="opacity-50">|</span> <bdi dir="ltr" class="font-mono text-[11px]">${parts.en}</bdi>`;
+        }
+      });
+    };
+    tick();
+    _chapterCountdownInterval = setInterval(tick, 1000);
+  }
+
+  // --- Per-User Progress Saving (localStorage + compact cloud sync ONLY on save) ---
+  function getUserProgressKey() {
+    return currentUser && !isAdminUser() ? nameToKey(currentUser.name) : null;
+  }
+  function loadAllProgress() { return storageGet(STORAGE_KEY_PROG, {}); }
+  function getMyProgress() {
+    const k = getUserProgressKey();
+    if (!k) return { chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {} };
+    const all = loadAllProgress();
+    return all[k] || { chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {} };
+  }
+  function saveMyProgress(prog, syncCloud = false) {
+    const k = getUserProgressKey();
+    if (!k) return;
+    const all = loadAllProgress();
+    all[k] = prog;
+    storageSet(STORAGE_KEY_PROG, all);
+    if (syncCloud && getFirebaseUrl()) {
+      cloudPut('accounts/' + k + '/prog', prog);
+    }
+  }
+  function markChapterRead(chapterId) {
+    if (!chapterId || isAdminUser()) return;
+    const prog = getMyProgress();
+    if (!prog.chRead) prog.chRead = {};
+    if (!prog.chRead[chapterId]) {
+      prog.chRead[chapterId] = 1;
+      saveMyProgress(prog, false);
+    }
+  }
+  function recordProgressResult(meta, score, total, timeSec) {
+    if (!meta || isAdminUser()) return;
+    const prog = getMyProgress();
+    const now = Date.now();
+    if (meta.kind === 'chapter' && meta.chapterId) {
+      if (!prog.chQuiz) prog.chQuiz = {};
+      const prev = prog.chQuiz[meta.chapterId] || { best: -1 };
+      prog.chQuiz[meta.chapterId] = { best: Math.max(prev.best, score), last: score, total, at: now };
+      saveMyProgress(prog, true);
+    } else if (meta.kind === 'qbank' && meta.targetId) {
+      if (!prog.bankQuiz) prog.bankQuiz = {};
+      const prev = prog.bankQuiz[meta.targetId] || { best: -1 };
+      prog.bankQuiz[meta.targetId] = { best: Math.max(prev.best, score), last: score, total, at: now };
+      saveMyProgress(prog, true);
+    } else if (meta.kind === 'final' && meta.targetId) {
+      if (!prog.finalExam) prog.finalExam = {};
+      const prev = prog.finalExam[meta.targetId];
+      const better = !prev || score > prev.best || (score === prev.best && timeSec < (prev.timeSec || 999999));
+      prog.finalExam[meta.targetId] = better ? { best: score, total, timeSec, at: now } : prev;
+      saveMyProgress(prog, true);
+    }
+  }
+
+  // --- Final Exam Leaderboard (separate lightweight Firebase path, fetched ONLY on results/admin) ---
+  async function submitAndFetchLeaderboard(targetId, score, total, timeSec) {
+    if (!getFirebaseUrl() || !targetId || !currentUser || isAdminUser()) return null;
+    const userKey = nameToKey(currentUser.name);
+    try {
+      const existing = await cloudGet(`leaderboards/${targetId}/${userKey}`);
+      const shouldUpdate = !existing || score > existing.s || (score === existing.s && timeSec < (existing.sec || 999999));
+      if (shouldUpdate) {
+        await cloudPut(`leaderboards/${targetId}/${userKey}`, {
+          n: currentUser.name,
+          sp: currentUser.spec || '',
+          s: score,
+          t: total,
+          sec: timeSec,
+          at: Date.now()
+        });
+      }
+      const all = await cloudGet(`leaderboards/${targetId}`);
+      if (!all || typeof all !== 'object') return null;
+      const list = Object.entries(all).map(([k, v]) => ({ key: k, ...v }));
+      list.sort((a, b) => (b.s - a.s) || ((a.sec || 99999) - (b.sec || 99999)));
+      const rank = list.findIndex((x) => x.key === userKey) + 1;
+      return { rank, totalParticipants: list.length, top3: list.slice(0, 3) };
+    } catch (e) { return null; }
+  }
+
+  // --- Admin Ban Protection + Account+IP Ban with Custom Reason ---
+  const _adminProtectedKey = nameToKey('Eslaammostafa454107650');
+  let _cachedAdminBlockedReason = '';
+  function isProtectedAdminTarget(ip, accName) {
+    if (accName && nameToKey(accName) === _adminProtectedKey) return true;
+    if (ip && isAdminUser() && String(ip).trim() === String(currentClientIp || '').trim()) return true;
+    return false;
+  }
+  async function promptAndBanTarget(ip, accName = '', defaultReason = 'تم حظر حسابك من قبل الإدارة') {
+    if (isProtectedAdminTarget(ip, accName)) {
+      showToast('لا يمكن حظر حساب المشرف العام أو جهازه نهائياً.', 'error');
+      return false;
+    }
+    return new Promise((resolve) => {
+      openModal(`
+        <div class="space-y-4">
+          <h3 class="text-lg font-extrabold text-rose-700 flex items-center gap-2"><i data-lucide="shield-ban" class="w-5 h-5"></i><span>تأكيد الحظر الفوري</span></h3>
+          <p class="text-xs text-slate-600">سيتم حظر ${accName ? `الحساب <strong>${escapeHtml(accName)}</strong>` : ''}${ip ? ` والعنوان <strong dir="ltr">${escapeHtml(ip)}</strong>` : ''} وإظهار هذه الرسالة للمستخدم فوراً:</p>
+          <textarea id="ban-reason-input" rows="3" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">${escapeHtml(defaultReason)}</textarea>
+          <div class="flex gap-2 justify-end">
+            <button id="ban-cancel-btn" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm">إلغاء</button>
+            <button id="ban-confirm-btn" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm">حظر الآن</button>
+          </div>
+        </div>
+      `);
+      document.getElementById('ban-cancel-btn').addEventListener('click', () => { closeModal(); resolve(false); });
+      document.getElementById('ban-confirm-btn').addEventListener('click', async () => {
+        const msg = document.getElementById('ban-reason-input').value.trim() || defaultReason;
+        closeModal();
+        if (ip) await cloudBlockIp(ip, msg);
+        if (accName && nameToKey(accName) !== _adminProtectedKey && getFirebaseUrl()) {
+          await cloudPut('accounts/' + nameToKey(accName) + '/banned', { active: true, reason: msg, at: new Date().toISOString() });
+        }
+        showToast('تم تنفيذ الحظر الفوري مع الرسالة المخصصة', 'warning');
+        resolve(true);
+      });
+    });
+  }
+
   function ipToKey(ip) {
     return String(ip || 'unknown').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   }
 
   async function cloudBlockIp(ip, reason = 'حظر فوري من المشرف') {
     const cleanIp = String(ip || '').trim();
-    if (!cleanIp) return;
+    if (!cleanIp || isProtectedAdminTarget(cleanIp, '')) {
+      if (isProtectedAdminTarget(cleanIp, '')) showToast('حساب وجهاز المشرف العام محمي من الحظر.', 'error');
+      return;
+    }
     Sec.blockIp(cleanIp, reason);
     if (getFirebaseUrl()) {
       await cloudPut('blockedIps/' + ipToKey(cleanIp), {
@@ -1092,15 +1411,28 @@
   }
 
   async function checkMyBlockStatusFromCloud() {
-    if (isAdminUser() || !getFirebaseUrl() || !currentClientIp) return false;
-    const remote = await cloudGet('blockedIps/' + ipToKey(currentClientIp));
-    if (remote && remote.ip) {
-      Sec.blockIp(currentClientIp, remote.reason || 'تم حظرك من قبل المشرف');
-      render();
-      return true;
-    } else if (remote === null && Sec.isIpBlocked(currentClientIp)) {
-      Sec.unblockIp(currentClientIp);
-      render();
+    if (isAdminUser() || !getFirebaseUrl()) return false;
+    if (currentUser && currentUser.name) {
+      const accBan = await cloudGet('accounts/' + nameToKey(currentUser.name) + '/banned');
+      if (accBan && accBan.active) {
+        _cachedAdminBlockedReason = accBan.reason || 'تم حظر حسابك من قبل المشرف';
+        if (currentClientIp) Sec.blockIp(currentClientIp, _cachedAdminBlockedReason);
+        render();
+        return true;
+      }
+    }
+    if (currentClientIp) {
+      const remote = await cloudGet('blockedIps/' + ipToKey(currentClientIp));
+      if (remote && remote.ip) {
+        _cachedAdminBlockedReason = remote.reason || 'تم حظرك من قبل المشرف';
+        Sec.blockIp(currentClientIp, _cachedAdminBlockedReason);
+        render();
+        return true;
+      } else if (remote === null && Sec.isIpBlocked(currentClientIp)) {
+        _cachedAdminBlockedReason = '';
+        Sec.unblockIp(currentClientIp);
+        render();
+      }
     }
     return false;
   }
@@ -1165,6 +1497,8 @@
       roleBadge.textContent = currentUser.name;
       roleBadge.className = 'hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 text-sky-200 border border-sky-400/30 max-w-[140px] truncate';
     }
+    updateThemeButtonsUI();
+    updateFloatingTelegramBtn();
   }
 
   document.getElementById('btn-brand-home').addEventListener('click', () => {
@@ -1204,6 +1538,7 @@
   // RENDER SWITCHER
   // ============================================================
   function render() {
+    clearChapterCountdown();
     updateHeader();
     const root = document.getElementById('app-root');
     if (checkBlockedState()) {
@@ -1411,10 +1746,12 @@
     const cardsHtml = appData.courses.map((course, idx) => {
       normalizeTarget(course);
       const theme = COLOR_THEMES[course.color] || COLOR_THEMES.sky;
-      const isLocked = !!course.locked;
+      const isLocked = isScheduledLocked(course);
+      const schedLabel = formatArabicExamSchedule(course.examDate);
+      const openLabel = course.openAt && new Date(course.openAt).getTime() > Date.now() ? formatArabicExamSchedule(course.openAt) : '';
       const count = course.isSpecialGroup ? `${appData.individualSports.length} ألعاب فردية` : `${course.chapters.length} فصول دراسية`;
       return `
-        <button data-open-course="${escapeHtml(course.id)}" class="floating-card rounded-3xl p-5 sm:p-6 text-right flex flex-col justify-between min-h-[190px] group fade-in relative ${isLocked && !isAdminUser() ? 'opacity-80' : ''}" style="animation-delay: ${idx * 45}ms">
+        <button data-open-course="${escapeHtml(course.id)}" class="floating-card perf-card rounded-3xl p-5 sm:p-6 text-right flex flex-col justify-between min-h-[195px] group fade-in relative ${isLocked && !isAdminUser() ? 'opacity-85' : ''}" style="animation-delay: ${idx * 25}ms">
           <div class="flex items-start justify-between gap-3">
             <div class="w-14 h-14 rounded-2xl ${isLocked ? 'bg-slate-200 text-slate-500' : `${theme.bg} ${theme.text}`} flex items-center justify-center shadow-inner group-hover:scale-110 transition-transform">
               <i data-lucide="${isLocked ? 'lock' : escapeHtml(course.icon || 'book-open')}" class="w-7 h-7"></i>
@@ -1436,6 +1773,16 @@
               ${isLocked ? '<i data-lucide="lock" class="w-4 h-4 text-rose-500 shrink-0"></i>' : ''}
             </h3>
             <p class="text-sm text-slate-500 mt-1.5 leading-relaxed">${escapeHtml(course.subtitle || '')}</p>
+            ${schedLabel ? `
+              <div class="mt-2.5 space-y-1.5">
+                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-extrabold"><i data-lucide="calendar-clock" class="w-4 h-4 text-amber-600 shrink-0"></i><span dir="auto">${escapeHtml(schedLabel)}</span></div>
+                <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-extrabold w-fit max-w-full flex-wrap">
+                  <i data-lucide="timer" class="w-3.5 h-3.5 text-sky-600 shrink-0"></i>
+                  <span data-countdown-iso="${escapeHtml(course.examDate)}" dir="auto">...</span>
+                </div>
+              </div>
+            ` : ''}
+            ${openLabel ? `<div class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold"><i data-lucide="clock" class="w-3.5 h-3.5 shrink-0"></i><span>يُفتح: ${escapeHtml(openLabel)}</span></div>` : ''}
           </div>
           <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-bold ${isLocked ? 'text-rose-600' : 'text-sky-600'}">
             <span>${isLocked ? (isAdminUser() ? 'مغلق للطلاب (معاينة المشرف)' : 'مغلق من قبل المشرف') : (course.isSpecialGroup ? 'استعراض الألعاب الفردية' : 'دخول إلى المقرر')}</span>
@@ -1519,8 +1866,9 @@
         const id = btn.getAttribute('data-open-course');
         const course = getCourseById(id);
         if (!course) return;
-        if (course.locked && !isAdminUser()) {
-          showLockedCourseModal(course.title);
+        if (isScheduledLocked(course) && !isAdminUser()) {
+          const op = course.openAt && new Date(course.openAt).getTime() > Date.now() ? ` (موعد الفتح: ${formatArabicExamSchedule(course.openAt)})` : '';
+          showLockedCourseModal(course.title + op);
           return;
         }
         if (course.isSpecialGroup) navigateTo({ view: 'specializations', courseId: id });
@@ -1530,6 +1878,9 @@
 
     const quickAdminBtn = document.getElementById('btn-home-quick-admin');
     if (quickAdminBtn) quickAdminBtn.addEventListener('click', () => navigateTo({ view: 'admin', adminTab: 'courses' }));
+    startCourseCountdowns();
+    updateFloatingTelegramBtn();
+    setTimeout(maybeShowTelegramGroupPopup, 60);
   }
 
   // ============================================================
@@ -1661,18 +2012,31 @@
         <!-- Chapters List -->
         <div class="space-y-3.5 pt-2">
           <h2 class="text-lg font-extrabold text-slate-900">فصول المقرر (${chapters.length})</h2>
-          ${chapters.length === 0 ? `<div class="floating-card rounded-3xl p-10 text-center text-slate-500 font-bold">لم يتم إضافة فصول لهذا المقرر بعد.</div>` : chapters.map((ch, idx) => `
-            <button data-open-chapter="${escapeHtml(ch.id)}" class="floating-card rounded-2xl p-4 sm:p-5 text-right flex items-center justify-between gap-3 w-full">
-              <div class="flex items-center gap-3.5 min-w-0">
-                <div class="w-11 h-11 rounded-2xl ${theme.bg} ${theme.text} font-extrabold text-lg flex items-center justify-center shrink-0">${idx + 1}</div>
-                <div class="min-w-0">
-                  <h3 class="text-base sm:text-lg font-extrabold text-slate-900 truncate">${escapeHtml(ch.title)}</h3>
-                  <p class="text-xs text-slate-500 font-semibold mt-0.5">${(ch.questions || []).length} أسئلة امتحان (30 ث/سؤال)</p>
-                </div>
-              </div>
-              <i data-lucide="chevron-left" class="w-5 h-5 text-slate-400 shrink-0"></i>
-            </button>
-          `).join('')}
+          ${(() => {
+            const myProg = getMyProgress();
+            if (chapters.length === 0) return '<div class="floating-card rounded-3xl p-10 text-center text-slate-500 font-bold">لم يتم إضافة فصول لهذا المقرر بعد.</div>';
+            return chapters.map((ch, idx) => {
+              const qRec = (myProg.chQuiz || {})[ch.id];
+              const readDone = !!(myProg.chRead && myProg.chRead[ch.id]);
+              const chSched = formatArabicExamSchedule(ch.examDate);
+              return `
+                <button data-open-chapter="${escapeHtml(ch.id)}" class="floating-card perf-card rounded-2xl p-4 sm:p-5 text-right flex items-center justify-between gap-3 w-full">
+                  <div class="flex items-center gap-3.5 min-w-0">
+                    <div class="w-11 h-11 rounded-2xl ${readDone ? 'bg-emerald-100 text-emerald-700' : `${theme.bg} ${theme.text}`} font-extrabold text-lg flex items-center justify-center shrink-0">${idx + 1}</div>
+                    <div class="min-w-0">
+                      <h3 class="text-base sm:text-lg font-extrabold text-slate-900 truncate">${escapeHtml(ch.title)}</h3>
+                      <div class="flex flex-wrap items-center gap-2 mt-0.5 text-xs">
+                        <span class="text-slate-500 font-semibold">${(ch.questions || []).length} أسئلة امتحان (30 ث/سؤال)</span>
+                        ${qRec ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">أفضل درجة: ${qRec.best}/${qRec.total}</span>` : ''}
+                        ${chSched ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">موعده: ${escapeHtml(chSched)}</span>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <i data-lucide="chevron-left" class="w-5 h-5 text-slate-400 shrink-0"></i>
+                </button>
+              `;
+            }).join('');
+          })()}
         </div>
       </div>
     `;
@@ -1693,7 +2057,7 @@
         }
         return;
       }
-      startExamSession(`الامتحان النهائي: ${target.title}`, target.finalExam, false, false); // isTimed = false (no timer!)
+      startExamSession(`الامتحان النهائي: ${target.title}`, target.finalExam, false, false, { kind: 'final', targetId: id, targetTitle: target.title });
     });
 
     root.querySelectorAll('[data-open-chapter]').forEach((btn) => {
@@ -1872,8 +2236,11 @@
           ${isAdminUser() ? `<button id="btn-edit-this-chapter" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition shadow"><i data-lucide="edit" class="w-4 h-4"></i><span>تعديل شرح الفصل</span></button>` : ''}
         </div>
         <article class="floating-card rounded-3xl overflow-hidden border border-slate-200">
-          <div class="bg-gradient-to-l from-slate-900 to-sky-900 text-white p-6 sm:p-8">
-            <p class="text-sky-300 text-xs sm:text-sm font-bold mb-1">${escapeHtml(target.title)}</p>
+          <div class="bg-gradient-to-l from-slate-900 to-sky-900 text-white p-6 sm:p-8 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-sky-300 text-xs sm:text-sm font-bold">${escapeHtml(target.title)}</p>
+
+            </div>
             <h1 class="text-xl sm:text-3xl font-extrabold leading-snug">${escapeHtml(chapter.title)}</h1>
           </div>
           <div class="p-4 sm:p-8 ${chapter.isWordDoc ? 'bg-slate-200/70' : 'bg-white'}">
@@ -1895,8 +2262,9 @@
     attachBackButton(root);
     const editBtn = document.getElementById('btn-edit-this-chapter');
     if (editBtn) editBtn.addEventListener('click', () => { adminEditor.targetType = navState.sourceType; adminEditor.targetId = targetId; adminEditor.chapterId = chapter.id; navigateTo({ view: 'admin', adminTab: 'chapters' }); });
+    markChapterRead(chapter.id);
     const startBtn = document.getElementById('btn-start-exam');
-    if (startBtn && qCount > 0) startBtn.addEventListener('click', () => startExamSession(`امتحان: ${chapter.title}`, chapter.questions, true));
+    if (startBtn && qCount > 0) startBtn.addEventListener('click', () => startExamSession(`امتحان: ${chapter.title}`, chapter.questions, true, true, { kind: 'chapter', targetId, chapterId: chapter.id }));
   }
 
   // ============================================================
@@ -1919,14 +2287,16 @@
     };
   }
 
-  function startExamSession(title, rawQuestions, isTimed = true, showInstantFeedback = true) {
+  function startExamSession(title, rawQuestions, isTimed = true, showInstantFeedback = true, meta = null) {
     clearInterval(examState.timerInterval);
     examState = {
       active: true,
       title,
       isTimed,
       showInstantFeedback,
-      questions: rawQuestions.map(normalizeExamQuestion),
+      meta,
+      startedAt: Date.now(),
+      questions: shuffleArray(rawQuestions.map(normalizeExamQuestion)),
       currentIndex: 0,
       answers: [],
       timeLeft: 30,
@@ -2098,13 +2468,17 @@
     const total = examState.answers.length;
     const score = examState.answers.filter((a) => a.isCorrect).length;
     const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+    const timeSec = Math.max(1, Math.round((Date.now() - (examState.startedAt || Date.now())) / 1000));
+    recordProgressResult(examState.meta, score, total, timeSec);
     document.getElementById('exam-progress-text').textContent = 'النتيجة النهائية';
     document.getElementById('exam-body').innerHTML = `
       <div class="w-full max-w-3xl bg-slate-900 border border-slate-700 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6 my-auto fade-in">
         <div class="text-center space-y-2">
           <div class="w-20 h-20 mx-auto rounded-3xl ${pct >= 60 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40' : 'bg-amber-500/20 text-amber-400 border border-amber-400/40'} flex items-center justify-center text-3xl font-extrabold">${pct}%</div>
           <h3 class="text-2xl font-extrabold text-white">حصلت على ${score} من ${total}</h3>
+          <p class="text-xs text-slate-400">الزمن المستغرق: ${timeSec} ثانية</p>
         </div>
+        ${examState.meta && examState.meta.kind === 'final' ? `<div id="final-rank-box" class="rounded-2xl bg-sky-500/10 border border-sky-400/30 p-4 text-center text-sm text-sky-200 font-bold">جاري حساب ترتيبك على المنصة...</div>` : ''}
         <div class="space-y-3 max-h-[340px] overflow-y-auto pl-1">
           ${examState.answers.map((ans, idx) => `
             <div class="rounded-2xl p-4 border ${ans.isCorrect ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-rose-500/10 border-rose-500/40'} text-right space-y-1.5">
@@ -2123,6 +2497,20 @@
     `;
     document.getElementById('btn-retry-exam').addEventListener('click', () => { examState.currentIndex = 0; examState.answers = []; examState.finished = false; renderExamQuestion(); });
     document.getElementById('btn-finish-exam').addEventListener('click', closeExamOverlay);
+    if (examState.meta && examState.meta.kind === 'final' && !isAdminUser()) {
+      submitAndFetchLeaderboard(examState.meta.targetId, score, total, timeSec).then((lb) => {
+        const box = document.getElementById('final-rank-box');
+        if (!box) return;
+        if (!lb || !lb.rank) { box.textContent = 'تم حفظ نتيجتك محلياً بنجاح.'; return; }
+        box.innerHTML = `
+          <div class="space-y-2">
+            <p class="text-base sm:text-lg font-extrabold text-amber-300">ترتيبك على المنصة: المركز ${lb.rank} من ${lb.totalParticipants}</p>
+            <div class="flex flex-wrap justify-center gap-2 text-xs text-slate-200 pt-1">
+              ${lb.top3.map((x, i) => `<span class="px-2.5 py-1 rounded-full bg-white/10 border border-white/15">${i + 1 === 1 ? '🥇' : i + 1 === 2 ? '🥈' : '🥉'} ${escapeHtml(x.n)} (${x.s}/${x.t})</span>`).join('')}
+            </div>
+          </div>`;
+      });
+    }
   }
 
   // ============================================================
@@ -2139,6 +2527,7 @@
       { id: 'ch_exams', label: 'امتحانات الفصول', icon: 'timer' },
       { id: 'qbank', label: 'بنك الأسئلة', icon: 'library' },
       { id: 'final_exam', label: 'الامتحان النهائي', icon: 'graduation-cap' },
+      { id: 'leaders', label: 'الأوائل والترتيب', icon: 'trophy' },
       { id: 'settings', label: 'الإعدادات', icon: 'settings' }
     ];
 
@@ -2192,6 +2581,7 @@
     else if (navState.adminTab === 'ch_exams') renderAdminChapterExamsTab(contentEl);
     else if (navState.adminTab === 'qbank') renderAdminQuestionListTab(contentEl, 'questionBank', 'بنك الأسئلة');
     else if (navState.adminTab === 'final_exam') renderAdminQuestionListTab(contentEl, 'finalExam', 'الامتحان النهائي (بدون مؤقت)');
+    else if (navState.adminTab === 'leaders') renderAdminLeadersTab(contentEl);
     else if (navState.adminTab === 'settings') renderAdminSettingsTab(contentEl);
   }
 
@@ -2815,11 +3205,17 @@
     if (fbGoBtn) fbGoBtn.addEventListener('click', () => { navState.adminTab = 'settings'; renderAdminView(document.getElementById('app-root')); try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {} });
 
     const clearUsersBtn = document.getElementById('btn-clear-users');
-    if (clearUsersBtn) clearUsersBtn.addEventListener('click', () => { usersList = usersList.filter((u) => u.isAdmin); saveUsers(); renderAdminUsersTab(container); });
+    if (clearUsersBtn) clearUsersBtn.addEventListener('click', async () => {
+      usersList = [];
+      saveUsers();
+      if (getFirebaseUrl()) await cloudPut('presence', null);
+      showToast('تم مسح سجل المستخدمين بالكامل شاملاً المشرف العام.', 'success');
+      renderAdminUsersTab(container);
+    });
 
-    container.querySelectorAll('[data-usr-block]').forEach((b) => b.addEventListener('click', () => { const _ip = b.getAttribute('data-usr-block'); cloudBlockIp(_ip, 'حظر فوري من قائمة المستخدمين').then(() => { showToast(`تم حظر ${_ip} فوراً`, 'warning'); renderAdminUsersTab(container); }); }));
+    container.querySelectorAll('[data-usr-block]').forEach((b) => b.addEventListener('click', () => { const _ip = b.getAttribute('data-usr-block'); promptAndBanTarget(_ip, '', 'تم حظرك من قبل إدارة المنصة').then((ok) => { if (ok) renderAdminUsersTab(container); }); }));
     container.querySelectorAll('[data-usr-unblock]').forEach((b) => b.addEventListener('click', () => { const _ip = b.getAttribute('data-usr-unblock'); cloudUnblockIp(_ip).then(() => { showToast(`تم إلغاء الحظر عن ${_ip}`, 'success'); renderAdminUsersTab(container); }); }));
-    container.querySelectorAll('[data-acc-block]').forEach((b) => b.addEventListener('click', () => { const ip = b.getAttribute('data-acc-block'); if (ip) { cloudBlockIp(ip, 'حظر فوري من الحسابات').then(() => { showToast(`تم حظر ${ip} فوراً`, 'warning'); renderAdminUsersTab(container); }); } }));
+    container.querySelectorAll('[data-acc-block]').forEach((b) => b.addEventListener('click', () => { const ip = b.getAttribute('data-acc-block'); const nm = b.closest('tr') ? (b.closest('tr').querySelector('td')?.textContent || '').trim() : ''; promptAndBanTarget(ip || '', nm, 'تم حظر حسابك من قبل إدارة المنصة').then((ok) => { if (ok) renderAdminUsersTab(container); }); }));
     container.querySelectorAll('[data-acc-del]').forEach((b) => b.addEventListener('click', async () => {
       const k = b.getAttribute('data-acc-del');
       const ok = await confirmDialog('حذف حساب', 'هل تريد حذف هذا الحساب المسجل نهائياً؟', 'حذف', true);
@@ -2849,6 +3245,8 @@
                 <input data-c-sub="${c.id}" type="text" value="${escapeHtml(c.subtitle || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white" />
                 <select data-c-color="${c.id}" class="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">${Object.keys(COLOR_THEMES).map((col) => `<option value="${col}" ${c.color === col ? 'selected' : ''}>${col}</option>`).join('')}</select>
                 <select data-c-icon="${c.id}" class="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">${ICON_OPTIONS.map((ic) => `<option value="${ic.value}" ${c.icon === ic.value ? 'selected' : ''}>${ic.label}</option>`).join('')}</select>
+                <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1 sm:col-span-2"><span>موعد الامتحان (اليوم والتاريخ والساعة)</span><input data-c-examdate="${c.id}" type="datetime-local" value="${escapeHtml(c.examDate || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
+                <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1 sm:col-span-2"><span>موعد فتح المقرر تلقائياً (اختياري)</span><input data-c-openat="${c.id}" type="datetime-local" value="${escapeHtml(c.openAt || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button data-lock-course="${c.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl ${c.locked ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'} font-bold text-xs">
@@ -2875,7 +3273,11 @@
       c.subtitle = container.querySelector(`[data-c-sub="${id}"]`).value.trim();
       c.color = container.querySelector(`[data-c-color="${id}"]`).value;
       c.icon = container.querySelector(`[data-c-icon="${id}"]`).value;
-      saveData(); showToast(`تم حفظ "${c.title}"`, 'success');
+      const exEl = container.querySelector(`[data-c-examdate="${id}"]`);
+      const opEl = container.querySelector(`[data-c-openat="${id}"]`);
+      c.examDate = exEl ? exEl.value : '';
+      c.openAt = opEl ? opEl.value : '';
+      saveData(); showToast(`تم حفظ "${c.title}" والمواعيد بنجاح`, 'success');
     }));
     container.querySelectorAll('[data-del-course]').forEach((btn) => btn.addEventListener('click', async () => {
       const ok = await confirmDialog('حذف مقرر', 'هل تريد حذف هذا المقرر؟', 'حذف', true); if (!ok) return;
@@ -2989,7 +3391,17 @@
                 </div>
               </div>
 
-              <input id="adm-ch-title" type="text" value="${escapeHtml(activeChapter.title)}" placeholder="عنوان الفصل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold" />
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input id="adm-ch-title" type="text" value="${escapeHtml(activeChapter.title)}" placeholder="عنوان الفصل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold" />
+                <label class="flex items-center gap-2 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3">
+                  <span class="shrink-0">موعد امتحان الفصل:</span>
+                  <input id="adm-ch-examdate" type="datetime-local" value="${escapeHtml(activeChapter.examDate || '')}" class="flex-1 bg-transparent outline-none text-xs py-2" />
+                </label>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px] font-bold text-sky-900">
+                <span>حجم الفصل بعد التنظيف: <strong>${Math.max(1, Math.round(new Blob([activeChapter.content || '']).size / 1024))} KB</strong></span>
+                <span>بعد رفع دفعة ملفات Word، صدّر <code>data.json</code> من الإعدادات ليصبح استهلاك Firebase صفر.</span>
+              </div>
 
               <!-- WordPress-style Toolbar -->
               <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 border border-slate-200 p-2 rounded-xl">
@@ -3111,6 +3523,8 @@
 
       document.getElementById('btn-adm-save-chapter').addEventListener('click', () => {
         activeChapter.title = document.getElementById('adm-ch-title').value.trim() || activeChapter.title;
+        const _chEx = document.getElementById('adm-ch-examdate');
+        activeChapter.examDate = _chEx ? _chEx.value : '';
         activeChapter.content = sanitizeRichHtml(editorEl.innerHTML);
         activeChapter.isWordDoc = !!document.getElementById('adm-ch-isword').checked;
         saveData();
@@ -3131,6 +3545,60 @@
     }
   }
 
+
+  // --- Admin Top 3 Leaders Tab ---
+  async function renderAdminLeadersTab(container) {
+    const targets = [
+      ...appData.courses.filter((c) => !c.isSpecialGroup),
+      ...appData.individualSports
+    ];
+    container.innerHTML = `
+      <div class="floating-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-lg font-extrabold text-slate-900">الثلاثة الأوائل في الامتحانات النهائية</h3>
+            <p class="text-xs text-slate-500 mt-0.5">يُجلب الترتيب عند فتح هذه الصفحة فقط لتوفير استهلاك Firebase.</p>
+          </div>
+          <button id="btn-refresh-leaders" class="px-4 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs">تحديث النتائج</button>
+        </div>
+        <div id="leaders-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <p class="text-sm text-slate-500 col-span-full text-center py-6">جاري تحميل الأوائل...</p>
+        </div>
+      </div>
+    `;
+    const load = async () => {
+      const grid = document.getElementById('leaders-grid');
+      if (!grid) return;
+      const allLb = getFirebaseUrl() ? await cloudGet('leaderboards') : null;
+      grid.innerHTML = targets.map((t) => {
+        const raw = allLb && allLb[t.id] ? Object.values(allLb[t.id]) : [];
+        raw.sort((a, b) => (b.s - a.s) || ((a.sec || 99999) - (b.sec || 99999)));
+        const top3 = raw.slice(0, 3);
+        return `
+          <div class="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h4 class="font-extrabold text-slate-900 text-sm">${escapeHtml(t.title)}</h4>
+              <span class="text-[11px] font-bold text-slate-500">${raw.length} طالب</span>
+            </div>
+            ${top3.length === 0 ? '<p class="text-xs text-slate-400">لا توجد نتائج مسجلة بعد.</p>' : top3.map((x, i) => `
+              <div class="flex items-center justify-between bg-white rounded-xl px-3 py-2 border border-slate-200 text-xs">
+                <div class="flex items-center gap-2 font-bold text-slate-900">
+                  <span>${i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</span>
+                  <span>${escapeHtml(x.n)}</span>
+                  ${x.sp ? `<span class="text-[10px] text-slate-500">(${escapeHtml(x.sp)})</span>` : ''}
+                </div>
+                <span class="font-extrabold text-emerald-600">${x.s}/${x.t} • ${x.sec || 0}ث</span>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }).join('');
+    };
+    load();
+    const rf = document.getElementById('btn-refresh-leaders');
+    if (rf) rf.addEventListener('click', load);
+  }
+
   // --- Admin Settings Tab ---
   function renderAdminSettingsTab(container) {
     container.innerHTML = `
@@ -3141,10 +3609,15 @@
           <input id="set-faculty" type="text" value="${escapeHtml(appData.settings.facultyTitle)}" placeholder="اسم الكلية" class="px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold" />
           <input id="set-subtitle" type="text" value="${escapeHtml(appData.settings.subtitle)}" placeholder="الفرقة والقسم" class="px-3.5 py-2.5 rounded-xl border border-slate-300" />
           <input id="set-tg-user" type="text" dir="ltr" value="${escapeHtml(appData.settings.telegramUsername)}" placeholder="معرف تيليجرام" class="px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold" />
+          <input id="set-tg-group" type="url" dir="ltr" value="${escapeHtml(appData.settings.telegramGroupUrl || '')}" placeholder="رابط مجموعة تيليجرام (https://t.me/...)" class="sm:col-span-2 px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm" />
         </div>
-        <textarea id="set-tg-msg" rows="2" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">${escapeHtml(appData.settings.telegramMessage)}</textarea>
+        <textarea id="set-tg-msg" rows="2" placeholder="رسالة قسم التواصل في الرئيسية" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">${escapeHtml(appData.settings.telegramMessage)}</textarea>
+        <textarea id="set-tg-popup" rows="2" placeholder="رسالة النافذة المنبثقة لمجموعة تيليجرام عند دخول الطالب" class="w-full px-3.5 py-2.5 rounded-xl border border-sky-300 text-sm">${escapeHtml(appData.settings.telegramPopupMsg || '')}</textarea>
         <div class="flex flex-wrap gap-3 justify-between">
-          <button type="button" id="btn-export-json" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm">تصدير نسخة احتياطية JSON</button>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" id="btn-export-gh-data" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm">تصدير data.json لـ GitHub (توفير Firebase)</button>
+            <button type="button" id="btn-export-json" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm">تصدير نسخة احتياطية</button>
+          </div>
           <button type="submit" class="px-6 py-2.5 rounded-xl bg-sky-600 text-white font-bold text-sm">حفظ الإعدادات</button>
         </div>
       </form>
@@ -3169,7 +3642,9 @@
       appData.settings.facultyTitle = document.getElementById('set-faculty').value.trim() || 'كلية علوم الرياضة';
       appData.settings.subtitle = document.getElementById('set-subtitle').value.trim();
       appData.settings.telegramUsername = Sec.sanitizeTelegramHandle(document.getElementById('set-tg-user').value);
+      appData.settings.telegramGroupUrl = document.getElementById('set-tg-group').value.trim();
       appData.settings.telegramMessage = document.getElementById('set-tg-msg').value.trim();
+      appData.settings.telegramPopupMsg = document.getElementById('set-tg-popup').value.trim();
       saveData(); updateHeader(); showToast('تم حفظ الإعدادات', 'success');
     });
     document.getElementById('btn-save-fb-url').addEventListener('click', async () => {
@@ -3185,6 +3660,21 @@
       } else {
         showToast('تم إلغاء ربط قاعدة البيانات (الوضع المحلي).', 'info');
       }
+    });
+    document.getElementById('btn-export-gh-data').addEventListener('click', () => {
+      const exportVer = Number(storageGet(STORAGE_KEY_DATA_VER, 0)) || Date.now();
+      const payload = JSON.parse(JSON.stringify(appData));
+      payload._version = exportVer;
+      // Strip redundant HTML bloat inside chapters before writing data.json
+      const cleanList = (list) => (list || []).forEach((t) => (t.chapters || []).forEach((c) => {
+        if (looksLikeHtml(c.content)) c.content = sanitizeRichHtml(c.content);
+      }));
+      cleanList(payload.courses);
+      cleanList(payload.individualSports);
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'data.json'; a.click(); URL.revokeObjectURL(url);
+      showToast('تم تنزيل data.json! ارفعه بجانب index.html على GitHub لتصبح قراءة المحتوى 0 MB من Firebase.', 'success');
     });
     document.getElementById('btn-export-json').addEventListener('click', () => {
       const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
@@ -3235,11 +3725,56 @@
       } catch (e) {}
     })();
 
-    // 3. Low-bandwidth periodic sync (pauses when tab is hidden)
-    setInterval(() => updateHeartbeat(false), 180000);
-    setInterval(() => syncFromCloud(true, false), 60000);
+    // 3. Low-bandwidth periodic sync + 5-minute away auto-close (zero Firebase load when inactive!)
+    let _awaySinceMs = null;
+    let _sessionSleeping = false;
+    const AUTO_CLOSE_MS = 5 * 60 * 1000; // 5 minutes
+    const _hbTimer = setInterval(() => { if (!_sessionSleeping && !document.hidden) updateHeartbeat(false); }, 180000);
+    const _syncTimer = setInterval(() => { if (!_sessionSleeping && !document.hidden) syncFromCloud(true, false); }, 60000);
+
+    function showAutoSleepScreen() {
+      _sessionSleeping = true;
+      clearChapterCountdown();
+      clearInterval(examState.timerInterval);
+      const header = document.getElementById('app-header');
+      if (header) header.classList.add('hidden');
+      const tgBtn = document.getElementById('floating-tg-btn');
+      if (tgBtn) tgBtn.classList.add('hidden');
+      const root = document.getElementById('app-root');
+      if (!root) return;
+      root.innerHTML = `
+        <div class="min-h-screen flex items-center justify-center p-5 bg-slate-950 text-white text-center">
+          <div class="max-w-sm w-full bg-slate-900 border border-slate-700 rounded-3xl p-8 space-y-5 shadow-2xl fade-in">
+            <div class="w-16 h-16 mx-auto rounded-2xl bg-sky-500/20 text-sky-300 flex items-center justify-center">
+              <i data-lucide="power" class="w-8 h-8"></i>
+            </div>
+            <h2 class="text-xl font-extrabold">تم إغلاق الجلسة تلقائياً</h2>
+            <p class="text-sm text-slate-300 leading-relaxed">خرجت من المتصفح لأكثر من 5 دقائق، فتم إيقاف الاتصال تلقائياً لتخفيف الحمل والحفاظ على سرعة المنصة.</p>
+            <button id="btn-wake-session" class="w-full py-3 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm shadow">إعادة فتح المنصة</button>
+          </div>
+        </div>`;
+      try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+      const wakeBtn = document.getElementById('btn-wake-session');
+      if (wakeBtn) wakeBtn.addEventListener('click', () => {
+        _sessionSleeping = false;
+        _awaySinceMs = null;
+        render();
+        if (currentUser) { updateHeartbeat(true); syncFromCloud(true, false); }
+      });
+    }
+
+    window.addEventListener('pagehide', () => { _awaySinceMs = Date.now(); });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && currentUser) {
+      if (document.hidden) {
+        _awaySinceMs = Date.now();
+        return;
+      }
+      if (_awaySinceMs && (Date.now() - _awaySinceMs) >= AUTO_CLOSE_MS) {
+        showAutoSleepScreen();
+        return;
+      }
+      _awaySinceMs = null;
+      if (!_sessionSleeping && currentUser) {
         updateHeartbeat(true);
         syncFromCloud(true, false);
       }

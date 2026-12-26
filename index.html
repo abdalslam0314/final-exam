@@ -9,7 +9,8 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>كلية علوم الرياضة | الفرقة الثالثة - قسم التدريب الرياضي</title>
-    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin />
+  <script>try{if(localStorage.getItem('fsp_sport_portal_theme_v1')==='dark'){document.documentElement.setAttribute('data-theme','dark');}}catch(e){}</script>
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin />
   <link rel="preconnect" href="https://unpkg.com" crossorigin />
   <link rel="preconnect" href="https://sportci-default-rtdb.firebaseio.com" crossorigin />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
@@ -26,9 +27,9 @@
   <header id="app-header" class="glass-nav sticky top-0 z-40 text-white shadow-lg hidden">
     <div class="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
       <!-- Right: Owner & Faculty branding (Sports Icon) -->
-      <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
-        <button id="btn-brand-home" class="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center shadow-md shrink-0 hover:opacity-90 transition" title="الرئيسية">
-          <svg viewBox="0 0 24 24" class="w-6 h-6 stroke-white fill-none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5l11 11"/><path d="M21 21l-1-1"/><path d="M3 3l1 1"/><path d="M18 22l4-4"/><path d="M2 6l4-4"/><path d="M3 10l7-7"/><path d="M14 21l7-7"/></svg>
+      <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+        <button id="btn-brand-home" class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center shadow-md shrink-0 hover:opacity-90 transition" title="الرئيسية">
+          <svg viewBox="0 0 24 24" class="w-5 h-5 sm:w-6 sm:h-6 stroke-white fill-none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5l11 11"/><path d="M21 21l-1-1"/><path d="M3 3l1 1"/><path d="M18 22l4-4"/><path d="M2 6l4-4"/><path d="M3 10l7-7"/><path d="M14 21l7-7"/></svg>
         </button>
         <div class="min-w-0 leading-tight">
           <div class="flex items-center gap-1.5 sm:gap-2">
@@ -40,17 +41,20 @@
       </div>
 
       <!-- Left: Actions -->
-      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div class="flex items-center gap-1 sm:gap-2 shrink-0">
+        <button id="btn-theme-toggle" class="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 transition" title="تبديل الوضع الداكن / الفاتح" aria-label="تبديل الوضع الداكن أو الفاتح">
+          <i data-lucide="moon" class="w-4 h-4"></i>
+        </button>
         <button id="btn-open-admin" class="hidden relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs sm:text-sm shadow transition">
           <i data-lucide="shield-check" class="w-4 h-4"></i>
           <span class="hidden sm:inline">لوحة التحكم</span>
           <span id="header-sec-badge" class="hidden absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow">0</span>
         </button>
-        <button id="btn-header-home" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs sm:text-sm transition" title="الرئيسية">
+        <button id="btn-header-home" class="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs sm:text-sm transition" title="الرئيسية">
           <i data-lucide="home" class="w-4 h-4"></i>
           <span class="hidden sm:inline">الرئيسية</span>
         </button>
-        <button id="btn-logout" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-400/30 font-semibold text-xs sm:text-sm transition" title="تسجيل الخروج">
+        <button id="btn-logout" class="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-400/30 font-semibold text-xs sm:text-sm transition" title="تسجيل الخروج">
           <i data-lucide="log-out" class="w-4 h-4"></i>
           <span class="hidden sm:inline">خروج</span>
         </button>
@@ -61,9 +65,14 @@
   <!-- Main Content Root -->
   <main id="app-root" class="min-h-screen"><div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#fff;font-family:Cairo,system-ui,sans-serif;text-align:center;padding:24px;"><div><div style="width:44px;height:44px;border:4px solid rgba(56,189,248,.25);border-top-color:#38bdf8;border-radius:50%;margin:0 auto 14px;animation:spin .7s linear infinite"></div><p style="font-weight:800;font-size:16px;margin:0">كلية علوم الرياضة</p><p style="font-size:12px;color:#94a3b8;margin:4px 0 0">جاري تحميل المنصة...</p></div><style>@keyframes spin{to{transform:rotate(360deg)}}</style></div></main>
 
+  <!-- Floating Telegram Group Button (Home only) -->
+  <a id="floating-tg-btn" href="https://t.me/abdalslammostafa" target="_blank" rel="noopener noreferrer" class="hidden fixed z-30 bottom-5 left-5 sm:bottom-7 sm:left-7 w-14 h-14 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform" title="انضم لمجموعة تيليجرام" aria-label="انضم لمجموعة تيليجرام">
+    <svg viewBox="0 0 24 24" class="w-7 h-7 fill-current" aria-hidden="true"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+  </a>
+
   <!-- Fullscreen Exam Overlay (supports timed & untimed final exam) -->
   <div id="exam-overlay" class="fixed inset-0 z-50 hidden bg-slate-950 text-white flex flex-col">
-    <div class="bg-slate-900 border-b border-slate-800 px-3 sm:px-8 py-3.5 sm:py-4 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+    <div class="bg-slate-900 border-b border-slate-800 px-3 sm:px-8 py-3 sm:py-4 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
       <div class="min-w-0">
         <h2 id="exam-title" class="text-sm sm:text-lg font-bold text-white truncate">امتحان</h2>
         <p id="exam-progress-text" class="text-xs sm:text-sm text-slate-400">السؤال 1 من 5</p>
@@ -83,14 +92,14 @@
       </div>
     </div>
     <div id="exam-timer-track" class="w-full h-1.5 bg-slate-800 shrink-0">
-      <div id="exam-timer-bar" class="h-full bg-gradient-to-l from-emerald-400 to-sky-500 transition-all duration-1000 ease-linear" style="width: 100%"></div>
+      <div id="exam-timer-bar" class="h-full bg-gradient-to-l from-emerald-400 to-sky-500 transition-transform duration-1000 ease-linear origin-right" style="width: 100%"></div>
     </div>
-    <div id="exam-body" class="flex-1 overflow-y-auto flex items-center justify-center p-4 sm:p-8"></div>
+    <div id="exam-body" class="flex-1 overflow-y-auto flex items-center justify-center p-3 sm:p-8"></div>
   </div>
 
   <!-- In-page Modal Container -->
-  <div id="modal-backdrop" class="fixed inset-0 z-[60] hidden bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-    <div id="modal-box" class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 fade-in border border-slate-200"></div>
+  <div id="modal-backdrop" class="fixed inset-0 z-[60] hidden bg-slate-950/65 flex items-center justify-center p-4">
+    <div id="modal-box" class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-5 sm:p-6 fade-in border border-slate-200"></div>
   </div>
 
   <!-- Toast Notifications -->
