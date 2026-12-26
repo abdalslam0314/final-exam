@@ -37,7 +37,9 @@
     };
 
     const isSeparator = (line) => /^(?:-{3,}|={3,}|_{3,}|\*{3,}|\s*)$/.test(line);
-    const explRe = /^(?:\*\*)?(?:التعليل|التفسير|السبب|الشرح|توضيح|ملاحظة|Explanation)(?:\*\*)?\s*[:\-–—]\s*(.+)$/i;
+    const explRe = /^(?:\*\*)?(?:التعليل|التفسير|السبب|الشرح|توضيح|ملاحظة|الاجابة لأن|Explanation)(?:\*\*)?\s*[:\-–—]\s*(.+)$/i;
+    const matchHeaderRe = /^(?:\*\*)?(?:توصيل|وصل|المطابقة|طابق|أسئلة\s+التوصيل|اسئلة\s+التوصيل|Match(?:ing)?)(?:\*\*)?(?:\s*[:\-–—]\s*(.*))?$/i;
+    const pairSepRe = /^(.+?)\s*(?:=>|->|←|↔|::|\|)\s*(.+)$/;
     const ansRe = /^(?:\*\*)?(?:الإجابة الصحيحة|الاجابة الصحيحة|إجابة السؤال|اجابة السؤال|الإجابة|الاجابة|الجواب|الحل|الاجابه|الإجابه|Answer)(?:\*\*)?\s*[:\-–—]\s*(.+)$/i;
     // Strict option prefix: أ) / ب) / ج) / د) or (أ) or أ- or أ. or A) / B) / C) / D)
     const optRe = /^(?:\(\s*([أاإآبجداa-dA-D])\s*\)|([أاإآبجدa-dA-D])[\)\.\-–—:])\s*(.+)$/;
@@ -66,7 +68,18 @@
     let lastField = null; // 'q' | 'opt' | 'ans' | 'expl'
 
     const flushCurrent = () => {
-      if (!cur || !cur.qText.trim()) { cur = null; lastField = null; return; }
+      if (!cur) { lastField = null; return; }
+      if (cur.isMatch && cur.pairs && cur.pairs.length >= 2) {
+        records.push({
+          id: generateId('q'),
+          type: 'match',
+          text: cleanInline(cur.qText || 'وصّل كل عبارة من العمود (أ) بما يناسبها في العمود (ب)'),
+          pairs: cur.pairs.slice(0, 8),
+          explanation: cleanInline((cur.explanation || '').replace(/\s+/g, ' ').trim())
+        });
+        cur = null; lastField = null; return;
+      }
+      if (!cur.qText.trim()) { cur = null; lastField = null; return; }
       const qText = cleanInline(cur.qText.replace(/\s+/g, ' ').trim());
       const explanation = cleanInline(cur.explanation.replace(/\s+/g, ' ').trim());
       const ansRaw = cleanInline(cur.answerRaw);
@@ -113,7 +126,7 @@
 
     const startNewQ = (textStr) => {
       flushCurrent();
-      cur = { qText: cleanInline(textStr), options: [], answerRaw: '', explanation: '' };
+      cur = { qText: cleanInline(textStr), options: [], pairs: [], isMatch: false, answerRaw: '', explanation: '' };
       lastField = 'q';
     };
 
@@ -131,6 +144,27 @@
       if (sectionHeaderRe.test(line)) {
         flushCurrent();
         continue;
+      }
+
+      // 0. Matching question header or pair line
+      const mh = line.match(matchHeaderRe);
+      if (mh) {
+        flushCurrent();
+        cur = { qText: cleanInline(mh[1] || 'وصّل كل عبارة من العمود (أ) بما يناسبها في العمود (ب)'), options: [], pairs: [], isMatch: true, answerRaw: '', explanation: '' };
+        lastField = 'match';
+        continue;
+      }
+      const pm = line.match(pairSepRe);
+      if (pm && pm[1].trim() && pm[2].trim()) {
+        if (!cur || (!cur.isMatch && cur.options.length === 0 && !cur.answerRaw)) {
+          if (!cur) cur = { qText: 'وصّل كل عبارة من العمود (أ) بما يناسبها في العمود (ب)', options: [], pairs: [], isMatch: true, answerRaw: '', explanation: '' };
+          else cur.isMatch = true;
+        }
+        if (cur && cur.isMatch) {
+          cur.pairs.push({ left: cleanInline(pm[1]), right: cleanInline(pm[2]) });
+          lastField = 'match';
+          continue;
+        }
       }
 
       // 1. Explanation line
@@ -1381,6 +1415,47 @@
     });
   }
 
+  // --- Smart Arabic Search Normalization ---
+  function normalizeArabicSearch(s) {
+    return String(s || '')
+      .toLowerCase()
+      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  function questionMatchesQuery(q, rawQuery) {
+    const nq = normalizeArabicSearch(rawQuery);
+    if (!nq) return true;
+    const parts = [q.text || '', q.explanation || ''];
+    if (Array.isArray(q.options)) parts.push(...q.options);
+    if (Array.isArray(q.pairs)) q.pairs.forEach((p) => { parts.push(p.left || '', p.right || ''); });
+    const hay = normalizeArabicSearch(parts.join(' '));
+    return nq.split(' ').every((w) => hay.includes(w));
+  }
+
+  // --- Dynamic Floating Back Button Controller ---
+  let _backHideTimer = null;
+  const _floatingBackBtn = document.getElementById('floating-back-btn');
+  function canShowDynamicBack() {
+    return currentUser && !checkBlockedState() && ['course', 'sport_course', 'chapter', 'question_bank', 'specializations', 'admin'].includes(navState.view);
+  }
+  function hideDynamicBack() {
+    if (_floatingBackBtn) _floatingBackBtn.classList.remove('floating-back-visible');
+  }
+  function revealDynamicBackTemporarily() {
+    if (!_floatingBackBtn || !canShowDynamicBack() || window.scrollY < 110) { hideDynamicBack(); return; }
+    _floatingBackBtn.classList.add('floating-back-visible');
+    if (_backHideTimer) clearTimeout(_backHideTimer);
+    _backHideTimer = setTimeout(hideDynamicBack, 1600);
+  }
+  if (_floatingBackBtn) _floatingBackBtn.addEventListener('click', goBack);
+  window.addEventListener('scroll', revealDynamicBackTemporarily, { passive: true });
+
   function ipToKey(ip) {
     return String(ip || 'unknown').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   }
@@ -1539,6 +1614,7 @@
   // ============================================================
   function render() {
     clearChapterCountdown();
+    hideDynamicBack();
     updateHeader();
     const root = document.getElementById('app-root');
     if (checkBlockedState()) {
@@ -2090,7 +2166,27 @@
 
     const bank = target.questionBank || [];
     const tfQuestions = bank.filter((q) => q.type === 'tf');
-    const mcqQuestions = bank.filter((q) => q.type !== 'tf');
+    const mcqQuestions = bank.filter((q) => q.type === 'mcq' || (!q.type && q.options));
+    const matchQuestions = bank.filter((q) => q.type === 'match');
+
+    const renderMatchItem = (q, i) => `
+      <div class="py-5 border-b border-slate-200 last:border-b-0 space-y-3">
+        <p class="text-base sm:text-lg font-bold text-slate-900 leading-relaxed">
+          <span class="text-purple-600 font-extrabold ml-1">${i + 1}.</span>
+          ${escapeHtml(q.text)}
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${(q.pairs || []).map((p, pi) => `
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-purple-50 border border-purple-200 text-xs sm:text-sm font-bold text-slate-800">
+              <span>${pi + 1}. ${escapeHtml(p.left)}</span>
+              <span class="text-purple-500 shrink-0">←</span>
+              <span class="text-emerald-700">${escapeHtml(p.right)}</span>
+            </div>
+          `).join('')}
+        </div>
+        ${q.explanation ? `<div class="rounded-xl bg-amber-50 border-r-4 border-amber-400 px-3.5 py-2.5 text-xs sm:text-sm text-amber-950 leading-relaxed"><strong class="font-extrabold">التعليل:</strong> ${escapeHtml(q.explanation)}</div>` : ''}
+      </div>
+    `;
 
     const renderTfItem = (q, i) => `
       <div class="py-5 border-b border-slate-200 last:border-b-0 space-y-2.5">
@@ -2168,7 +2264,16 @@
             <p class="text-slate-300 text-sm mt-1">أسئلة مرتبة تحت بعضها مع الإجابات النموذجية (${bank.length} سؤال)</p>
           </div>
 
-          <div class="p-5 sm:p-9 space-y-8">
+          ${bank.length > 0 ? `
+            <div class="px-5 sm:px-9 pt-5">
+              <div class="relative">
+                <input id="qbank-search-input" type="search" placeholder="ابحث في بنك الأسئلة أو التعليل عن كلمة أو جملة..." class="w-full px-4 py-3 pr-10 rounded-2xl border border-slate-300 bg-slate-50 text-sm font-bold focus:outline-none focus:border-indigo-500" />
+                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+              </div>
+              <p id="qbank-search-count" class="text-xs text-slate-500 font-bold mt-1.5 hidden"></p>
+            </div>
+          ` : ''}
+          <div id="qbank-list-wrap" class="p-5 sm:p-9 space-y-8">
             ${bank.length === 0 ? `
               <div class="text-center py-12 text-slate-400">
                 <i data-lucide="file-question" class="w-12 h-12 mx-auto mb-3 text-slate-300"></i>
@@ -2194,6 +2299,15 @@
                   <div>${mcqQuestions.map(renderMcqItem).join('')}</div>
                 </section>
               ` : ''}
+              ${matchQuestions.length > 0 ? `
+                <section>
+                  <h2 class="text-xl font-extrabold text-slate-900 pb-2.5 border-b-2 border-purple-500 mb-2 flex items-center gap-2">
+                    <i data-lucide="link-2" class="w-5 h-5 text-purple-600"></i>
+                    <span>ثالثاً: أسئلة التوصيل (${matchQuestions.length})</span>
+                  </h2>
+                  <div>${matchQuestions.map(renderMatchItem).join('')}</div>
+                </section>
+              ` : ''}
             `}
           </div>
         </article>
@@ -2201,6 +2315,30 @@
     `;
 
     attachBackButton(root);
+    const qbSearch = document.getElementById('qbank-search-input');
+    const qbListWrap = document.getElementById('qbank-list-wrap');
+    const qbSearchCount = document.getElementById('qbank-search-count');
+    if (qbSearch && qbListWrap) {
+      qbSearch.addEventListener('input', () => {
+        const val = qbSearch.value.trim();
+        if (!val) {
+          qbSearchCount.classList.add('hidden');
+          const tfS = tfQuestions.length ? `<section><h2 class="text-xl font-extrabold text-slate-900 pb-2.5 border-b-2 border-indigo-500 mb-2">أولاً: أسئلة الصح والخطأ (${tfQuestions.length})</h2><div>${tfQuestions.map(renderTfItem).join('')}</div></section>` : '';
+          const mcS = mcqQuestions.length ? `<section><h2 class="text-xl font-extrabold text-slate-900 pb-2.5 border-b-2 border-sky-500 mb-2">ثانياً: أسئلة الاختيار من متعدد (${mcqQuestions.length})</h2><div>${mcqQuestions.map(renderMcqItem).join('')}</div></section>` : '';
+          const maS = matchQuestions.length ? `<section><h2 class="text-xl font-extrabold text-slate-900 pb-2.5 border-b-2 border-purple-500 mb-2">ثالثاً: أسئلة التوصيل (${matchQuestions.length})</h2><div>${matchQuestions.map(renderMatchItem).join('')}</div></section>` : '';
+          qbListWrap.innerHTML = tfS + mcS + maS;
+          try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+          return;
+        }
+        const matched = bank.filter((q) => questionMatchesQuery(q, val));
+        qbSearchCount.textContent = `نتائج البحث: ${matched.length} من ${bank.length} سؤال`;
+        qbSearchCount.classList.remove('hidden');
+        qbListWrap.innerHTML = matched.length === 0
+          ? '<p class="text-center text-slate-400 py-8 font-bold">لا توجد أسئلة مطابقة لبحثك.</p>'
+          : matched.map((q, i) => q.type === 'tf' ? renderTfItem(q, i) : q.type === 'match' ? renderMatchItem(q, i) : renderMcqItem(q, i)).join('');
+        try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+      });
+    }
     const qbExamBtn = document.getElementById('btn-qbank-exam-mode');
     if (qbExamBtn) {
       qbExamBtn.addEventListener('click', () => {
@@ -2271,6 +2409,17 @@
   // 7. FULLSCREEN EXAM (Supports Timed 30s & Untimed Final Exam + TF/MCQ)
   // ============================================================
   function normalizeExamQuestion(q) {
+    if (q.type === 'match') {
+      const pairs = (q.pairs || []).filter((p) => p && p.left && p.right);
+      const rightShuffled = shuffleArray(pairs.map((p, idx) => ({ origIdx: idx, text: p.right })));
+      return {
+        type: 'match',
+        text: q.text || 'وصّل كل عبارة من العمود (أ) بما يناسبها في العمود (ب)',
+        pairs,
+        rightShuffled,
+        explanation: q.explanation || ''
+      };
+    }
     if (q.type === 'tf') {
       return {
         text: q.text,
@@ -2359,6 +2508,79 @@
     updateTimerUI();
 
     const body = document.getElementById('exam-body');
+    if (q.type === 'match') {
+      let selLeft = null;
+      let selRight = null;
+      const links = {}; // leftIdx -> rightPosIdx
+      const renderMatchUi = () => {
+        const linkedCount = Object.keys(links).length;
+        const allLinked = linkedCount === q.pairs.length;
+        const revLinks = {};
+        Object.entries(links).forEach(([li, ri]) => { revLinks[ri] = Number(li); });
+        body.innerHTML = `
+          <div class="w-full max-w-3xl bg-slate-900 border border-slate-700 rounded-3xl p-5 sm:p-8 shadow-2xl fade-in space-y-5">
+            <div class="space-y-1">
+              <span class="inline-block px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-400/40 text-xs font-extrabold">سؤال توصيل</span>
+              <h3 class="text-lg sm:text-xl font-extrabold text-white leading-relaxed">${escapeHtml(q.text)}</h3>
+              <p class="text-xs text-slate-400">اضغط خانة من العمود (أ) ثم خانة من العمود (ب) للتوصيل بينهما. اضغط على أي خانة محددة لإلغاء تحديدها.</p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="space-y-2">
+                <p class="text-xs font-extrabold text-sky-300 px-1">العمود (أ)</p>
+                ${q.pairs.map((p, li) => {
+                  const isSel = selLeft === li;
+                  const paired = links.hasOwnProperty(li);
+                  const cls = paired ? `match-pair-${li % 6} border-2` : isSel ? 'border-2 border-amber-400 bg-amber-500/20' : 'border-2 border-slate-700 bg-slate-800 hover:border-sky-400';
+                  return `<button data-match-left="${li}" class="w-full text-right p-3 rounded-xl text-white font-bold text-sm transition flex items-center gap-2 ${cls}">
+                    <span class="w-6 h-6 rounded-lg bg-slate-700 text-xs flex items-center justify-center shrink-0">${li + 1}</span>
+                    <span class="flex-1">${escapeHtml(p.left)}</span>
+                  </button>`;
+                }).join('')}
+              </div>
+              <div class="space-y-2">
+                <p class="text-xs font-extrabold text-emerald-300 px-1">العمود (ب)</p>
+                ${q.rightShuffled.map((r, ri) => {
+                  const isSel = selRight === ri;
+                  const matchedLeft = revLinks.hasOwnProperty(ri) ? revLinks[ri] : null;
+                  const cls = matchedLeft !== null ? `match-pair-${matchedLeft % 6} border-2` : isSel ? 'border-2 border-amber-400 bg-amber-500/20' : 'border-2 border-slate-700 bg-slate-800 hover:border-emerald-400';
+                  return `<button data-match-right="${ri}" class="w-full text-right p-3 rounded-xl text-white font-bold text-sm transition flex items-center gap-2 ${cls}">
+                    <span class="w-6 h-6 rounded-lg bg-slate-700 text-xs flex items-center justify-center shrink-0">${matchedLeft !== null ? (matchedLeft + 1) : '?'}</span>
+                    <span class="flex-1">${escapeHtml(r.text)}</span>
+                  </button>`;
+                }).join('')}
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <span class="text-xs text-slate-400">تم توصيل ${linkedCount} من ${q.pairs.length}</span>
+              <div class="flex gap-2">
+                <button id="btn-skip-match" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs">تخطي</button>
+                <button id="btn-submit-match" ${allLinked ? '' : 'disabled'} class="px-5 py-2.5 rounded-xl font-extrabold text-sm ${allLinked ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'bg-slate-700 text-slate-500 cursor-not-allowed'}">تأكيد التوصيل</button>
+              </div>
+            </div>
+          </div>`;
+        body.querySelectorAll('[data-match-left]').forEach((b) => b.addEventListener('click', () => {
+          const li = Number(b.getAttribute('data-match-left'));
+          if (links.hasOwnProperty(li)) { delete links[li]; selLeft = null; renderMatchUi(); return; }
+          selLeft = selLeft === li ? null : li;
+          if (selLeft !== null && selRight !== null) { links[selLeft] = selRight; selLeft = null; selRight = null; }
+          renderMatchUi();
+        }));
+        body.querySelectorAll('[data-match-right]').forEach((b) => b.addEventListener('click', () => {
+          const ri = Number(b.getAttribute('data-match-right'));
+          const prevLeft = Object.keys(links).find((k) => links[k] === ri);
+          if (prevLeft !== undefined) { delete links[prevLeft]; selRight = null; renderMatchUi(); return; }
+          selRight = selRight === ri ? null : ri;
+          if (selLeft !== null && selRight !== null) { links[selLeft] = selRight; selLeft = null; selRight = null; }
+          renderMatchUi();
+        }));
+        document.getElementById('btn-skip-match').addEventListener('click', () => recordMatchAnswer({}));
+        const sub = document.getElementById('btn-submit-match');
+        if (sub && allLinked) sub.addEventListener('click', () => recordMatchAnswer(links));
+      };
+      renderMatchUi();
+      return;
+    }
+
     body.innerHTML = `
       <div class="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-3xl p-5 sm:p-10 shadow-2xl fade-in space-y-6">
         <h3 class="text-lg sm:text-2xl font-extrabold text-white leading-relaxed">${escapeHtml(q.text)}</h3>
@@ -2390,6 +2612,42 @@
         }
       }, 1000);
     }
+  }
+
+  function recordMatchAnswer(linksObj) {
+    clearInterval(examState.timerInterval);
+    const q = examState.questions[examState.currentIndex];
+    const isCorrect = q.pairs.length > 0 && q.pairs.every((_, li) => {
+      const ri = linksObj[li];
+      return ri !== undefined && q.rightShuffled[ri] && q.rightShuffled[ri].origIdx === li;
+    });
+    const correctSummary = q.pairs.map((p) => `${p.left} ← ${p.right}`).join(' | ');
+    examState.answers.push({
+      question: q.text,
+      options: ['غير مكتمل / خطأ', correctSummary],
+      correctIndex: 1,
+      selectedIndex: isCorrect ? 1 : 0,
+      isCorrect,
+      explanation: q.explanation || ''
+    });
+    const isLast = examState.currentIndex + 1 >= examState.questions.length;
+    if (!examState.showInstantFeedback) {
+      if (!isLast) { examState.currentIndex += 1; renderExamQuestion(); } else renderExamResults();
+      return;
+    }
+    const body = document.getElementById('exam-body');
+    body.innerHTML = `
+      <div class="w-full max-w-2xl bg-slate-900 border ${isCorrect ? 'border-emerald-500/60' : 'border-rose-500/60'} rounded-3xl p-6 sm:p-8 shadow-2xl fade-in space-y-4">
+        <h3 class="text-xl font-extrabold ${isCorrect ? 'text-emerald-400' : 'text-rose-400'}">${isCorrect ? '✓ توصيل صحيح بالكامل!' : '✗ يوجد خطأ في التوصيل'}</h3>
+        <div class="space-y-2 text-sm text-emerald-200 bg-emerald-500/10 rounded-2xl p-4">
+          ${q.pairs.map((p) => `<p>• <strong>${escapeHtml(p.left)}</strong> ← ${escapeHtml(p.right)}</p>`).join('')}
+        </div>
+        ${q.explanation ? `<p class="text-xs sm:text-sm text-amber-200 bg-amber-500/10 border-r-4 border-amber-400 pr-3 py-2 rounded-xl"><strong>التعليل:</strong> ${escapeHtml(q.explanation)}</p>` : ''}
+        <button id="btn-next-after-match" class="w-full py-3 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold">${isLast ? 'عرض النتيجة النهائية' : 'السؤال التالي'}</button>
+      </div>`;
+    document.getElementById('btn-next-after-match').addEventListener('click', () => {
+      if (!isLast) { examState.currentIndex += 1; renderExamQuestion(); } else renderExamResults();
+    });
   }
 
   function recordExamAnswer(selectedIdx) {
@@ -2601,7 +2859,7 @@
     const list = target ? target[listKey] : [];
     const editIdKey = listKey === 'questionBank' ? 'bankEditId' : 'finalEditId';
     const editingItem = adminEditor[editIdKey] ? list.find((q) => q.id === adminEditor[editIdKey]) : null;
-    const formType = editingItem ? (editingItem.type === 'tf' ? 'tf' : 'mcq') : adminEditor.qTypeAdd;
+    const formType = editingItem ? (editingItem.type === 'tf' ? 'tf' : editingItem.type === 'match' ? 'match' : 'mcq') : adminEditor.qTypeAdd;
 
     container.innerHTML = `
       <div class="space-y-5">
@@ -2620,12 +2878,18 @@
             <div class="flex items-center gap-2">
               <button type="button" data-qtype="mcq" class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${formType === 'mcq' ? 'bg-sky-600 text-white border-sky-600' : 'bg-white text-slate-600 border-slate-300'}">اختيار من متعدد (4 اختيارات)</button>
               <button type="button" data-qtype="tf" class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${formType === 'tf' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600 border-slate-300'}">صح أم خطأ</button>
+              <button type="button" data-qtype="match" class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${formType === 'match' ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-slate-600 border-slate-300'}">توصيل (أ ↔ ب)</button>
             </div>
           </div>
 
           <textarea id="ql-text" rows="2" required placeholder="اكتب نص السؤال هنا..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-sm">${editingItem ? escapeHtml(editingItem.text) : ''}</textarea>
 
-          ${formType === 'tf' ? `
+          ${formType === 'match' ? `
+            <div class="space-y-2">
+              <p class="text-xs font-bold text-purple-700">أدخل كل زوج في سطر منفصل بالشكل: <code>العمود أ => العمود ب</code></p>
+              <textarea id="ql-match-pairs" rows="4" required placeholder="المسطح السهمي => يقسم الجسم إلى أيمن وأيسر&#10;المسطح الجبهي => يقسم الجسم إلى أمامي وخلفي&#10;المسطح العرضي => يقسم الجسم إلى علوي وسفلي" class="w-full px-3.5 py-2.5 rounded-xl border border-purple-300 text-sm">${editingItem && editingItem.pairs ? escapeHtml(editingItem.pairs.map((p) => p.left + ' => ' + p.right).join('\n')) : ''}</textarea>
+            </div>
+          ` : formType === 'tf' ? `
             <div class="flex flex-wrap items-center gap-3">
               <span class="text-sm font-bold text-slate-700">الإجابة الصحيحة:</span>
               <select id="ql-bool" class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white font-bold text-sm">
@@ -2670,24 +2934,39 @@
           </div>
         </div>
 
-        <!-- Existing Questions List -->
+        <!-- Existing Questions List with Search + Bulk Select & Delete -->
         <div class="floating-card rounded-3xl p-5 sm:p-6 space-y-3">
-          <h4 class="font-extrabold text-slate-900">الأسئلة الحالية (${list.length})</h4>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h4 class="font-extrabold text-slate-900">الأسئلة الحالية (${list.length})</h4>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="ql-search-input" type="search" placeholder="بحث في الأسئلة..." class="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold" />
+              <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer">
+                <input id="ql-select-all" type="checkbox" class="w-4 h-4 rounded" />
+                <span>تحديد الكل</span>
+              </label>
+              <button type="button" id="ql-delete-selected" disabled class="px-3.5 py-1.5 rounded-xl bg-rose-600 disabled:opacity-40 text-white text-xs font-bold">حذف المحدد (<span id="ql-sel-count">0</span>)</button>
+            </div>
+          </div>
           ${list.length === 0 ? '<p class="text-center text-slate-400 py-6 text-sm">لا توجد أسئلة مضافة بعد.</p>' : list.map((q, idx) => `
-            <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2">
+            <div data-ql-card="${q.id}" class="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2">
               <div class="flex items-start justify-between gap-3">
-                <p class="font-bold text-slate-900 text-sm sm:text-base flex-1">
-                  <span class="px-2 py-0.5 ml-2 rounded-lg text-[10px] font-extrabold ${q.type === 'tf' ? 'bg-indigo-100 text-indigo-800' : 'bg-sky-100 text-sky-800'}">${q.type === 'tf' ? 'صح / خطأ' : 'اختياري'}</span>
-                  ${idx + 1}. ${escapeHtml(q.text)}
-                </p>
+                <div class="flex items-start gap-2.5 flex-1">
+                  <input type="checkbox" data-ql-check="${q.id}" class="w-4 h-4 mt-1 rounded shrink-0" />
+                  <p class="font-bold text-slate-900 text-sm sm:text-base flex-1">
+                    <span class="px-2 py-0.5 ml-2 rounded-lg text-[10px] font-extrabold ${q.type === 'tf' ? 'bg-indigo-100 text-indigo-800' : q.type === 'match' ? 'bg-purple-100 text-purple-800' : 'bg-sky-100 text-sky-800'}">${q.type === 'tf' ? 'صح / خطأ' : q.type === 'match' ? 'توصيل' : 'اختياري'}</span>
+                    ${idx + 1}. ${escapeHtml(q.text)}
+                  </p>
+                </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button data-ql-edit="${q.id}" class="px-3 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-xs">تعديل</button>
                   <button data-ql-del="${q.id}" class="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs">حذف</button>
                 </div>
               </div>
-              ${q.type === 'tf'
-                ? `<p class="text-xs font-extrabold ${q.correctBool ? 'text-emerald-700' : 'text-rose-700'}">الإجابة: ${q.correctBool ? 'صح ✓' : 'خطأ ✗'}</p>`
-                : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">${(q.options || []).map((o, oi) => `<div class="px-2.5 py-1.5 rounded-lg border ${oi === q.correctIndex ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-bold' : 'bg-white border-slate-200 text-slate-600'}">${['أ', 'ب', 'ج', 'د'][oi]} - ${escapeHtml(o)}</div>`).join('')}</div>`}
+              ${q.type === 'match'
+                ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">${(q.pairs || []).map((p) => `<div class="px-2.5 py-1.5 rounded-lg border border-purple-200 bg-purple-50 text-purple-900 font-bold">${escapeHtml(p.left)} ← ${escapeHtml(p.right)}</div>`).join('')}</div>`
+                : q.type === 'tf'
+                  ? `<p class="text-xs font-extrabold ${q.correctBool ? 'text-emerald-700' : 'text-rose-700'}">الإجابة: ${q.correctBool ? 'صح ✓' : 'خطأ ✗'}</p>`
+                  : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">${(q.options || []).map((o, oi) => `<div class="px-2.5 py-1.5 rounded-lg border ${oi === q.correctIndex ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-bold' : 'bg-white border-slate-200 text-slate-600'}">${['أ', 'ب', 'ج', 'د'][oi]} - ${escapeHtml(o)}</div>`).join('')}</div>`}
               ${q.explanation ? `<p class="text-xs text-amber-900 bg-amber-50 border-r-2 border-amber-400 px-2.5 py-1.5 rounded-lg"><strong>التعليل:</strong> ${escapeHtml(q.explanation)}</p>` : ''}
             </div>
           `).join('')}
@@ -2724,7 +3003,16 @@
       const text = document.getElementById('ql-text').value.trim();
       if (!text) return;
       const explanation = (document.getElementById('ql-explanation')?.value || '').trim();
-      const newObj = formType === 'tf'
+      let newObj;
+      if (formType === 'match') {
+        const rawPairs = (document.getElementById('ql-match-pairs')?.value || '').split(/\r?\n/);
+        const pairs = rawPairs.map((l) => l.trim()).filter(Boolean).map((l) => {
+          const m = l.match(/^(.+?)\s*(?:=>|->|←|↔|::|\|)\s*(.+)$/);
+          return m ? { left: m[1].trim(), right: m[2].trim() } : null;
+        }).filter(Boolean);
+        if (pairs.length < 2) { showToast('أضف زوجين على الأقل بالشكل: أ => ب', 'warning'); return; }
+        newObj = { id: editingItem ? editingItem.id : generateId('q'), type: 'match', text, pairs, explanation };
+      } else newObj = formType === 'tf'
         ? { id: editingItem ? editingItem.id : generateId('q'), type: 'tf', text, correctBool: document.getElementById('ql-bool').value === 'true', explanation }
         : {
             id: editingItem ? editingItem.id : generateId('q'),
@@ -2765,6 +3053,42 @@
         saveData();
         showToast('تم حذف السؤال', 'info');
         renderAdminQuestionListTab(container, listKey, label);
+      });
+    });
+
+    // Bulk Select, Delete Selected & Live Search inside Admin Question List
+    const selAllCb = document.getElementById('ql-select-all');
+    const delSelBtn = document.getElementById('ql-delete-selected');
+    const selCountEl = document.getElementById('ql-sel-count');
+    const qlSearchEl = document.getElementById('ql-search-input');
+    const updateSelState = () => {
+      const checked = Array.from(container.querySelectorAll('[data-ql-check]:checked'));
+      if (selCountEl) selCountEl.textContent = String(checked.length);
+      if (delSelBtn) delSelBtn.disabled = checked.length === 0;
+    };
+    container.querySelectorAll('[data-ql-check]').forEach((cb) => cb.addEventListener('change', updateSelState));
+    if (selAllCb) selAllCb.addEventListener('change', () => {
+      container.querySelectorAll('[data-ql-check]').forEach((cb) => {
+        const card = cb.closest('[data-ql-card]');
+        if (!card || !card.classList.contains('hidden')) cb.checked = selAllCb.checked;
+      });
+      updateSelState();
+    });
+    if (delSelBtn) delSelBtn.addEventListener('click', async () => {
+      const ids = new Set(Array.from(container.querySelectorAll('[data-ql-check]:checked')).map((c) => c.getAttribute('data-ql-check')));
+      if (!ids.size) return;
+      const ok = await confirmDialog('حذف الأسئلة المحددة', `هل تريد حذف ${ids.size} سؤال نهائياً؟`, 'حذف المحدد', true);
+      if (!ok) return;
+      target[listKey] = target[listKey].filter((q) => !ids.has(q.id));
+      saveData();
+      showToast(`تم حذف ${ids.size} سؤال بنجاح`, 'success');
+      renderAdminQuestionListTab(container, listKey, label);
+    });
+    if (qlSearchEl) qlSearchEl.addEventListener('input', () => {
+      const val = qlSearchEl.value.trim();
+      list.forEach((q) => {
+        const card = container.querySelector(`[data-ql-card="${q.id}"]`);
+        if (card) card.classList.toggle('hidden', !!val && !questionMatchesQuery(q, val));
       });
     });
 
