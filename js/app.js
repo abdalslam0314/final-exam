@@ -12,6 +12,17 @@
   const STORAGE_KEY_DATA_VER = 'fsp_sport_portal_data_ver_v1';
   const STORAGE_KEY_ACCOUNTS = 'fsp_sport_portal_accounts_v1';
   const STORAGE_KEY_SESSION = 'fsp_sport_portal_session_v1';
+  const STORAGE_KEY_BROADCAST_DISMISSED = 'fsp_broadcast_dismissed_v1';
+
+  // Strict 3-word name validation: Arabic or English letters + spaces ONLY (no digits/symbols)
+  function isValidThreePartName(name) {
+    const clean = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!clean) return false;
+    return /^[\u0600-\u06FFa-zA-Z]+(?:\s+[\u0600-\u06FFa-zA-Z]+){2,}$/.test(clean);
+  }
+  function normalizeSpaces(s) {
+    return String(s || '').trim().replace(/\s+/g, ' ');
+  }
 
   // Safe Firebase key from Arabic/English name
   function nameToKey(name) {
@@ -508,18 +519,194 @@
     });
   }
 
-  function showLockedCourseModal(title) {
+  function getEffectiveAccessCode(item) {
+    if (!item) return '';
+    const custom = String(item.accessCode || '').trim();
+    if (custom) return custom;
+    return '';
+  }
+  function isItemUnlockedByCode(item) {
+    if (!item || isAdminUser()) return true;
+    const code = getEffectiveAccessCode(item);
+    if (!code) return true;
+    const prog = getMyProgress();
+    return !!(prog.unlocked && prog.unlocked[item.id]);
+  }
+  function showLockedCourseModal(title, extraSchedule = '') {
+    const msg = String(appData.settings.msgBeforeOpen || 'هذا المقرر مغلق حالياً من قبل المشرف العام. لا يمكنك الاطلاع عليه حتى يتم فتحه مجدداً.').trim();
+    const showTg = appData.settings.showTgOnBeforeOpen !== false;
+    const tgUrl = getTelegramGroupUrl();
     openModal(`
       <div class="space-y-4 text-center py-2">
         <div class="w-14 h-14 mx-auto rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center">
           <i data-lucide="lock" class="w-7 h-7"></i>
         </div>
-        <h3 class="text-xl font-extrabold text-slate-900">هذا المقرر مغلق حالياً</h3>
-        <p class="text-sm text-slate-600 leading-relaxed">تم قفل مقرر <strong>${escapeHtml(title)}</strong> من قبل المشرف العام. لا يمكنك الاطلاع عليه حتى يتم فتحه مجدداً.</p>
-        <button id="modal-ok-locked" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm">حسناً</button>
+        <h3 class="text-xl font-extrabold text-slate-900">${escapeHtml(title)}</h3>
+        ${extraSchedule ? `<p class="text-xs font-extrabold text-amber-800 bg-amber-100 border border-amber-300 rounded-xl px-3 py-2">${escapeHtml(extraSchedule)}</p>` : ''}
+        <p class="text-sm text-slate-600 leading-relaxed whitespace-pre-line">${escapeHtml(msg)}</p>
+        <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
+          ${showTg ? `<a href="${escapeHtml(tgUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 rounded-xl bg-[#229ED9] hover:bg-[#1b8ec4] text-white font-extrabold text-sm text-center shadow">انضمام لقناة تيليجرام</a>` : ''}
+          <button id="modal-ok-locked" class="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm">حسناً</button>
+        </div>
       </div>
     `);
     document.getElementById('modal-ok-locked').addEventListener('click', closeModal);
+  }
+  function showCodeUnlockModal(item, onUnlocked) {
+    const requiredCode = getEffectiveAccessCode(item);
+    const globalFallback = String(appData.settings.globalAccessCode || '').trim();
+    const msg = String(appData.settings.msgEnterCode || 'برجاء إدخال كود المقرر/الفصل. ملحوظة: ستجد الكود على جروب تيليجرام.').trim();
+    const tgUrl = getTelegramGroupUrl();
+    openModal(`
+      <div class="space-y-4 text-center py-2">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-sky-100 text-sky-600 flex items-center justify-center">
+          <i data-lucide="key-round" class="w-7 h-7"></i>
+        </div>
+        <h3 class="text-xl font-extrabold text-slate-900">فتح: ${escapeHtml(item.title)}</h3>
+        <p class="text-sm text-slate-600 leading-relaxed whitespace-pre-line">${escapeHtml(msg)}</p>
+        <div class="text-right space-y-1.5">
+          <input id="unlock-code-input" type="text" autocomplete="off" dir="ltr" placeholder="أدخل الكود هنا..." class="w-full px-4 py-3 rounded-xl border-2 border-slate-300 focus:border-sky-500 outline-none text-center font-extrabold tracking-widest text-slate-900 text-base" />
+          <p id="unlock-code-error" class="hidden text-xs font-bold text-rose-600 text-center"></p>
+        </div>
+        <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
+          <a id="unlock-action-tg" href="${escapeHtml(tgUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 rounded-xl bg-[#229ED9] hover:bg-[#1b8ec4] text-white font-extrabold text-sm text-center shadow">احصل على الكود</a>
+          <button id="unlock-action-enter" type="button" class="hidden flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow">دخول</button>
+          <button id="unlock-action-cancel" type="button" class="sm:w-28 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm">إلغاء</button>
+        </div>
+      </div>
+    `);
+    const inp = document.getElementById('unlock-code-input');
+    const tgBtn = document.getElementById('unlock-action-tg');
+    const enterBtn = document.getElementById('unlock-action-enter');
+    const cancelBtn = document.getElementById('unlock-action-cancel');
+    const errEl = document.getElementById('unlock-code-error');
+    const toggleBtn = () => {
+      const hasVal = inp.value.trim().length > 0;
+      if (hasVal) {
+        tgBtn.classList.add('hidden');
+        enterBtn.classList.remove('hidden');
+      } else {
+        tgBtn.classList.remove('hidden');
+        enterBtn.classList.add('hidden');
+      }
+      errEl.classList.add('hidden');
+    };
+    inp.addEventListener('input', toggleBtn);
+    inp.addEventListener('paste', () => setTimeout(toggleBtn, 10));
+    const tryUnlock = () => {
+      const typed = inp.value.trim().toLowerCase();
+      const matchCustom = requiredCode && typed === requiredCode.toLowerCase();
+      const matchGlobal = !requiredCode && globalFallback && typed === globalFallback.toLowerCase();
+      if (matchCustom || matchGlobal) {
+        const prog = getMyProgress();
+        if (!prog.unlocked) prog.unlocked = {};
+        prog.unlocked[item.id] = 1;
+        saveMyProgress(prog, true);
+        closeModal();
+        showToast(`تم فتح "${item.title}" بنجاح! لن يُطلب منك الكود مرة أخرى.`, 'success');
+        if (typeof onUnlocked === 'function') onUnlocked();
+      } else {
+        errEl.textContent = 'الكود غير صحيح! تأكد من نسخه من جروب تيليجرام.';
+        errEl.classList.remove('hidden');
+      }
+    };
+    enterBtn.addEventListener('click', tryUnlock);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && inp.value.trim()) { e.preventDefault(); tryUnlock(); } });
+    cancelBtn.addEventListener('click', closeModal);
+  }
+
+  let _lastBroadcastCheckedId = null;
+  let _broadcastModalOpen = false;
+  async function checkAndShowBroadcast(force = false) {
+    if (!currentUser || checkBlockedState() || _broadcastModalOpen) return;
+    if (!force && isAdminUser()) return;
+    let bc = null;
+    if (getFirebaseUrl()) {
+      bc = await cloudGet('broadcast');
+    } else if (appData.settings && appData.settings.broadcast) {
+      bc = appData.settings.broadcast;
+    }
+    if (!bc || !bc.active || !bc.id || !String(bc.message || '').trim()) return;
+    const mode = bc.mode || 'normal'; // 'normal' | 'telegram' | 'forced'
+    if (!force && mode !== 'forced') {
+      try { if (localStorage.getItem(STORAGE_KEY_BROADCAST_DISMISSED) === String(bc.id)) return; } catch (e) {}
+    }
+    if (!force && _lastBroadcastCheckedId === String(bc.id) && mode !== 'forced') return;
+    _lastBroadcastCheckedId = String(bc.id);
+    _broadcastModalOpen = true;
+    const tgUrl = getTelegramGroupUrl();
+    const title = String(bc.title || 'إشعار هام من المشرف العام').trim();
+    const btnLabel = String(bc.btnLabel || (mode === 'normal' ? 'موافق' : 'الانضمام لقناة تيليجرام')).trim();
+    const gCode = String(appData.settings.globalAccessCode || '').trim();
+    const overlay = document.getElementById('modal-overlay');
+    openModal(`
+      <div class="space-y-4 text-center py-2">
+        <div class="w-14 h-14 mx-auto rounded-2xl ${mode === 'normal' ? 'bg-sky-100 text-sky-600' : 'bg-[#229ED9] text-white'} flex items-center justify-center shadow-lg">
+          <i data-lucide="${mode === 'normal' ? 'megaphone' : 'send'}" class="w-7 h-7"></i>
+        </div>
+        <h3 class="text-xl font-extrabold text-slate-900">${escapeHtml(title)}</h3>
+        <p class="text-sm text-slate-600 leading-relaxed whitespace-pre-line">${escapeHtml(bc.message)}</p>
+        ${mode === 'forced' && gCode ? `
+          <div class="space-y-1.5 pt-1">
+            <p class="text-xs font-bold text-slate-500">أدخل كود القناة للتأكد من انضمامك والمتابعة:</p>
+            <input id="bc-verify-code" type="text" dir="ltr" placeholder="كود التحقق..." class="w-full px-4 py-2.5 rounded-xl border-2 border-slate-300 focus:border-sky-500 outline-none text-center font-extrabold tracking-widest text-sm" />
+            <p id="bc-verify-err" class="hidden text-xs font-bold text-rose-600"></p>
+          </div>
+        ` : ''}
+        <div class="flex flex-col sm:flex-row gap-2.5 pt-2">
+          ${mode === 'normal' ? `
+            <button id="bc-btn-ok" class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm shadow">${escapeHtml(btnLabel)}</button>
+            <button id="bc-btn-dismiss" class="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm">تجاهل الرسالة</button>
+          ` : mode === 'telegram' ? `
+            <a id="bc-btn-tg" href="${escapeHtml(tgUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 rounded-xl bg-[#229ED9] hover:bg-[#1b8ec4] text-white font-extrabold text-sm text-center shadow">${escapeHtml(btnLabel)}</a>
+            <button id="bc-btn-dismiss" class="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm">تجاهل الرسالة</button>
+          ` : `
+            <a id="bc-btn-tg-forced" href="${escapeHtml(tgUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 rounded-xl bg-[#229ED9] hover:bg-[#1b8ec4] text-white font-extrabold text-sm text-center shadow">${escapeHtml(btnLabel)}</a>
+            ${gCode ? `<button id="bc-btn-verify" class="hidden flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow">دخول وتأكيد</button>` : ''}
+          `}
+        </div>
+      </div>
+    `);
+    const finishDismiss = () => {
+      try { localStorage.setItem(STORAGE_KEY_BROADCAST_DISMISSED, String(bc.id)); } catch (e) {}
+      _broadcastModalOpen = false;
+      closeModal();
+    };
+    const okBtn = document.getElementById('bc-btn-ok');
+    const disBtn = document.getElementById('bc-btn-dismiss');
+    const tgBtn = document.getElementById('bc-btn-tg');
+    const tgForced = document.getElementById('bc-btn-tg-forced');
+    const vInput = document.getElementById('bc-verify-code');
+    const vBtn = document.getElementById('bc-btn-verify');
+    const vErr = document.getElementById('bc-verify-err');
+    if (okBtn) okBtn.addEventListener('click', finishDismiss);
+    if (disBtn) disBtn.addEventListener('click', finishDismiss);
+    if (tgBtn) tgBtn.addEventListener('click', () => { setTimeout(finishDismiss, 150); });
+    if (tgForced && !gCode) {
+      tgForced.addEventListener('click', () => {
+        setTimeout(() => { _broadcastModalOpen = false; closeModal(); }, 400);
+      });
+    }
+    if (vInput && vBtn && tgForced) {
+      const syncV = () => {
+        if (vInput.value.trim()) { tgForced.classList.add('hidden'); vBtn.classList.remove('hidden'); }
+        else { tgForced.classList.remove('hidden'); vBtn.classList.add('hidden'); }
+        if (vErr) vErr.classList.add('hidden');
+      };
+      vInput.addEventListener('input', syncV);
+      vBtn.addEventListener('click', () => {
+        if (vInput.value.trim().toLowerCase() === gCode.toLowerCase()) {
+          finishDismiss();
+          showToast('تم التحقق بنجاح! أهلاً بك في المنصة.', 'success');
+        } else if (vErr) {
+          vErr.textContent = 'الكود غير صحيح! انضم للقناة أولاً للحصول عليه.';
+          vErr.classList.remove('hidden');
+        }
+      });
+    }
+    if (mode === 'forced' && overlay) {
+      overlay.onclick = (e) => { if (e.target === overlay) e.stopPropagation(); };
+    }
   }
 
   // Ensure every course/sport has locked, questionBank, finalExam arrays
@@ -544,7 +731,15 @@
         telegramUsername: 'abdalslammostafa',
         telegramGroupUrl: 'https://t.me/abdalslammostafa',
         telegramPopupMsg: 'انضم الآن لمجموعة تيليجرام لمتابعة أحدث الملخصات ومواعيد الامتحانات والإشعارات المهمة أولاً بأول!',
-        telegramMessage: 'واجهت خطأ أو مشكلة في الموقع؟ تواصل معنا مباشرة عبر تيليجرام وسنعمل على حلها فوراً.'
+        telegramMessage: 'واجهت خطأ أو مشكلة في الموقع؟ تواصل معنا مباشرة عبر تيليجرام وسنعمل على حلها فوراً.',
+        msgBeforeOpen: 'هذا المقرر مغلق حالياً من قبل المشرف العام. تابع قناة تيليجرام لمعرفة موعد الفتح وكود الدخول.',
+        showTgOnBeforeOpen: true,
+        msgEnterCode: 'برجاء إدخال كود المقرر/الفصل. ملحوظة: ستجد الكود على جروب تيليجرام.',
+        globalAccessCode: '',
+        defaultBanMsg: 'تم حظر حسابك من الدخول للمنصة من قبل المشرف العام.',
+        shuffleChapterExams: true,
+        shuffleQuestionBank: true,
+        shuffleFinalExam: true
       },
       courses: [
         {
@@ -844,7 +1039,8 @@
     qTypeAdd: 'mcq', // 'mcq' | 'tf'
     bankEditId: null,
     finalEditId: null,
-    chExamEditId: null
+    chExamEditId: null,
+    chExamSelected: []
   };
 
   let examState = {
@@ -1004,22 +1200,7 @@
   }
 
   async function verifySingleDeviceSession() {
-    if (!currentUser || isAdminUser() || !activeSessionToken || !getFirebaseUrl()) return true;
-    const key = nameToKey(currentUser.name);
-    const remoteToken = await cloudGet(`accounts/${key}/sessionToken`);
-    if (remoteToken && remoteToken !== activeSessionToken) {
-      // Signed in on another device -> log out this device immediately
-      currentUser = null;
-      activeSessionToken = null;
-      storageSet(STORAGE_KEY_SESSION, null);
-      delete ipSessions[currentClientIp];
-      saveIpSessions();
-      navHistory = [];
-      navState.view = 'login';
-      showToast('تم تسجيل الدخول إلى حسابك من جهاز آخر، تم إغلاق الجلسة هنا.', 'warning');
-      render();
-      return false;
-    }
+    // Multi-device login enabled per admin decision: never kick users on second device.
     return true;
   }
 
@@ -1085,14 +1266,11 @@
       }
     }
 
-    // 2. Instant IP-block & single-device check for students (tiny ~20-byte reads)
+    // 2. Instant IP-block & account-ban check + broadcast check for students
     if (!isAdminUser()) {
       const blockedNow = await checkMyBlockStatusFromCloud();
       if (blockedNow) return;
-      if (currentUser) {
-        const stillValid = await verifySingleDeviceSession();
-        if (!stillValid) return;
-      }
+      if (currentUser) checkAndShowBroadcast(false);
     }
 
     if (isAdminUser() && navState.view === 'admin' && navState.adminTab === 'security' && getFirebaseUrl()) {
@@ -1304,9 +1482,12 @@
   function loadAllProgress() { return storageGet(STORAGE_KEY_PROG, {}); }
   function getMyProgress() {
     const k = getUserProgressKey();
-    if (!k) return { chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {} };
+    if (!k) return { chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {}, unlocked: {}, chLastAttempt: {} };
     const all = loadAllProgress();
-    return all[k] || { chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {} };
+    const p = all[k] || { chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {}, unlocked: {}, chLastAttempt: {} };
+    if (!p.unlocked) p.unlocked = {};
+    if (!p.chLastAttempt) p.chLastAttempt = {};
+    return p;
   }
   function saveMyProgress(prog, syncCloud = false) {
     const k = getUserProgressKey();
@@ -1335,6 +1516,21 @@
       if (!prog.chQuiz) prog.chQuiz = {};
       const prev = prog.chQuiz[meta.chapterId] || { best: -1 };
       prog.chQuiz[meta.chapterId] = { best: Math.max(prev.best, score), last: score, total, at: now };
+      if (!prog.chLastAttempt) prog.chLastAttempt = {};
+      // Store previous attempt answers (replaced on retake)
+      prog.chLastAttempt[meta.chapterId] = {
+        score, total, timeSec, at: now,
+        answers: (examState.answers || []).map((a) => ({
+          type: a.type || 'mcq',
+          question: a.question,
+          options: a.options,
+          correctIndex: a.correctIndex,
+          selectedIndex: a.selectedIndex,
+          isCorrect: a.isCorrect,
+          explanation: a.explanation || '',
+          pairs: a.pairs || null
+        }))
+      };
       saveMyProgress(prog, true);
     } else if (meta.kind === 'qbank' && meta.targetId) {
       if (!prog.bankQuiz) prog.bankQuiz = {};
@@ -1655,104 +1851,197 @@
   // ============================================================
   // 1. LOGIN VIEW (Clean, Boxing Gloves icon, no SHA-256 text, no OS footer)
   // ============================================================
+  let _authCardMode = 'login'; // 'login' | 'signup'
+  let _authSpinDir = ''; // '' | 'fwd' | 'rev'
+  let _authPrefill = { name: '', spec: '' };
+
   function renderLoginView(root) {
+    const isSignup = _authCardMode === 'signup';
+    const spinCls = _authSpinDir === 'fwd' ? 'flip-spin-fwd' : (_authSpinDir === 'rev' ? 'flip-spin-rev' : 'fade-in');
+    _authSpinDir = '';
+
     root.innerHTML = `
       <div class="min-h-screen flex items-center justify-center p-4 sm:p-6 bg-gradient-to-br from-slate-900 via-sky-950 to-slate-900 relative overflow-hidden">
         <div class="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-sky-500/20 blur-3xl pointer-events-none"></div>
         <div class="absolute -bottom-24 -left-24 w-72 h-72 rounded-full bg-emerald-500/20 blur-3xl pointer-events-none"></div>
 
-        <div class="w-full max-w-md bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/40 p-6 sm:p-9 relative z-10 fade-in">
-          <div class="text-center mb-7">
-            <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center shadow-lg mb-4">
-              ${sportLogoSvg('w-9 h-9 stroke-white fill-none')}
+        <div class="w-full max-w-md flip-scene relative z-10">
+          <div id="auth-flip-card" class="flip-card w-full bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/40 p-6 sm:p-9 ${spinCls}">
+            <div class="text-center mb-6">
+              <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-sky-500 to-emerald-500 flex items-center justify-center shadow-lg mb-3.5">
+                ${sportLogoSvg('w-9 h-9 stroke-white fill-none')}
+              </div>
+              <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-amber-300 text-xs font-extrabold tracking-wide mb-2" dir="ltr">
+                <span>${escapeHtml(appData.settings.ownerName)}</span>
+              </div>
+              <h1 class="text-2xl font-extrabold text-slate-900">${isSignup ? 'إنشاء حساب طالب جديد' : escapeHtml(appData.settings.facultyTitle)}</h1>
+              <p class="text-sm text-slate-600 font-medium mt-1">${isSignup ? 'سجّل بياناتك الحقيقية مرة واحدة وتابع تقدمك من أي جهاز' : escapeHtml(appData.settings.subtitle)}</p>
             </div>
-            <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 text-amber-300 text-xs font-extrabold tracking-wide mb-2" dir="ltr">
-              <span>${escapeHtml(appData.settings.ownerName)}</span>
-            </div>
-            <h1 class="text-2xl font-extrabold text-slate-900">${escapeHtml(appData.settings.facultyTitle)}</h1>
-            <p class="text-sm text-slate-600 font-medium mt-1">${escapeHtml(appData.settings.subtitle)}</p>
+
+            ${isSignup ? `
+              <div class="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed flex items-start gap-2">
+                <i data-lucide="shield-alert" class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
+                <span>يجب كتابة الاسم ثلاثي حقيقي (حروف عربية أو إنجليزية فقط بدون أرقام أو رموز) لتجنب الحظر.</span>
+              </div>
+              <form id="signup-form" class="space-y-3.5">
+                <div>
+                  <label for="su-name" class="block text-sm font-bold text-slate-700 mb-1">الاسم ثلاثي حقيقي</label>
+                  <div class="relative">
+                    <i data-lucide="user-plus" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="su-name" type="text" required maxlength="80" autocomplete="name" placeholder="مثال: أحمد محمد علي" class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15 outline-none transition text-slate-900 font-medium" />
+                  </div>
+                </div>
+                <div>
+                  <label for="su-spec" class="block text-sm font-bold text-slate-700 mb-1">التخصص الفردي</label>
+                  <div class="relative">
+                    <i data-lucide="medal" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="su-spec" type="text" required maxlength="60" placeholder="مثال: ملاكمة / سباحة / ألعاب قوى..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15 outline-none transition text-slate-900 font-medium" />
+                  </div>
+                </div>
+                <div>
+                  <label for="su-pass" class="block text-sm font-bold text-slate-700 mb-1">إنشاء كلمة سر</label>
+                  <div class="relative">
+                    <i data-lucide="lock" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="su-pass" type="password" required maxlength="64" placeholder="اختر كلمة سر قوية..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/15 outline-none transition text-slate-900 font-medium" />
+                  </div>
+                </div>
+                <p id="signup-error" class="hidden text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></p>
+                <button type="submit" id="btn-signup-submit" class="w-full py-3.5 rounded-xl bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-base shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-2">
+                  <span>تسجيل الحساب</span>
+                  <i data-lucide="check-circle-2" class="w-5 h-5"></i>
+                </button>
+                <button type="button" id="btn-switch-login" class="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition">
+                  لديك حساب بالفعل؟ العودة لتسجيل الدخول
+                </button>
+              </form>
+            ` : `
+              <form id="login-form" class="space-y-3.5">
+                <div>
+                  <label for="input-name" class="block text-sm font-bold text-slate-700 mb-1">الاسم ثلاثي</label>
+                  <div class="relative">
+                    <i data-lucide="user" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="input-name" type="text" required maxlength="80" autocomplete="name" value="${escapeHtml(_authPrefill.name)}" placeholder="الاسم الأول الثاني الثالث..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
+                  </div>
+                </div>
+                <div>
+                  <label for="input-spec" class="block text-sm font-bold text-slate-700 mb-1">التخصص الفردي</label>
+                  <div class="relative">
+                    <i data-lucide="medal" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="input-spec" type="text" required maxlength="60" value="${escapeHtml(_authPrefill.spec)}" placeholder="مثال: ملاكمة / سباحة / ألعاب قوى..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
+                  </div>
+                </div>
+                <div>
+                  <label for="input-pass" class="block text-sm font-bold text-slate-700 mb-1">كلمة السر</label>
+                  <div class="relative">
+                    <i data-lucide="lock" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="input-pass" type="password" required maxlength="64" placeholder="أدخل كلمة السر الخاصة بك..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
+                  </div>
+                  <p class="text-[11px] text-emerald-600 font-semibold mt-1">يمكنك الدخول بحسابك من أكثر من جهاز لمتابعة تقدمك.</p>
+                </div>
+                <p id="login-error" class="hidden text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></p>
+                <button type="submit" id="btn-login-submit" class="w-full py-3.5 rounded-xl bg-gradient-to-l from-sky-600 to-blue-700 hover:from-sky-500 hover:to-blue-600 text-white font-extrabold text-base shadow-lg shadow-sky-600/25 transition flex items-center justify-center gap-2 mt-1">
+                  <span>دخول إلى المنصة</span>
+                  <i data-lucide="arrow-left" class="w-5 h-5"></i>
+                </button>
+                <button type="button" id="btn-switch-signup" class="w-full py-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-extrabold text-sm transition flex items-center justify-center gap-2">
+                  <i data-lucide="user-plus" class="w-4 h-4"></i>
+                  <span>إنشاء حساب جديد</span>
+                </button>
+              </form>
+            `}
           </div>
-
-          <div class="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed flex items-start gap-2">
-            <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
-            <span>تنبيه هام: يجب كتابة اسمك الحقيقي لتجنب الحظر من الموقع. عند الدخول لأول مرة تُعتمد كلمة السر التي تكتبها ككلمة سر دائمة لحسابك.</span>
-          </div>
-
-          <form id="login-form" class="space-y-3.5">
-            <div>
-              <label for="input-name" class="block text-sm font-bold text-slate-700 mb-1">الاسم الحقيقي</label>
-              <div class="relative">
-                <i data-lucide="user" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
-                <input id="input-name" type="text" required maxlength="80" autocomplete="name" placeholder="اكتب اسمك الحقيقي هنا..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
-              </div>
-            </div>
-
-            <div>
-              <label for="input-spec" class="block text-sm font-bold text-slate-700 mb-1">التخصص الفردي</label>
-              <div class="relative">
-                <i data-lucide="medal" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
-                <input id="input-spec" type="text" required maxlength="60" placeholder="مثال: ملاكمة / سباحة / ألعاب قوى..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
-              </div>
-            </div>
-
-            <div>
-              <label for="input-pass" class="block text-sm font-bold text-slate-700 mb-1">كلمة السر</label>
-              <div class="relative">
-                <i data-lucide="lock" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
-                <input id="input-pass" type="password" required maxlength="64" placeholder="أدخل كلمة السر الخاصة بك..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
-              </div>
-              <p class="text-[11px] text-slate-500 mt-1">الحساب يعمل على جهاز واحد فقط في نفس الوقت.</p>
-            </div>
-
-            <p id="login-error" class="hidden text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"></p>
-
-            <button type="submit" id="btn-login-submit" class="w-full py-3.5 rounded-xl bg-gradient-to-l from-sky-600 to-blue-700 hover:from-sky-500 hover:to-blue-600 text-white font-extrabold text-base shadow-lg shadow-sky-600/25 transition flex items-center justify-center gap-2 mt-1">
-              <span>دخول إلى المنصة</span>
-              <i data-lucide="arrow-left" class="w-5 h-5"></i>
-            </button>
-          </form>
         </div>
       </div>
     `;
 
+    try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+
+    if (isSignup) {
+      document.getElementById('btn-switch-login').addEventListener('click', () => {
+        _authSpinDir = 'rev';
+        _authCardMode = 'login';
+        renderLoginView(root);
+      });
+      document.getElementById('signup-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = normalizeSpaces(document.getElementById('su-name').value);
+        const spec = normalizeSpaces(document.getElementById('su-spec').value);
+        const pass = document.getElementById('su-pass').value;
+        const errEl = document.getElementById('signup-error');
+        const showErr = (m) => { errEl.textContent = m; errEl.classList.remove('hidden'); };
+
+        if (!isValidThreePartName(name)) {
+          showErr('يرجى كتابة الاسم ثلاثي على الأقل بحروف عربية أو إنجليزية فقط (بدون أرقام أو رموز).');
+          return;
+        }
+        if (spec.length < 2) { showErr('يرجى إدخال التخصص الفردي بشكل صحيح.'); return; }
+        if (pass.length < 3) { showErr('كلمة السر يجب أن تكون 3 أحرف أو أرقام على الأقل.'); return; }
+        errEl.classList.add('hidden');
+
+        const btn = document.getElementById('btn-signup-submit');
+        btn.disabled = true;
+        const accKey = nameToKey(name);
+        let existingAcc = accountsMap[accKey] || null;
+        if (getFirebaseUrl()) {
+          const remoteAcc = await cloudGet('accounts/' + accKey);
+          if (remoteAcc && remoteAcc.name) existingAcc = remoteAcc;
+        }
+        if (existingAcc) {
+          btn.disabled = false;
+          showErr('هذا الحساب مسجل بالفعل! اضغط العودة لتسجيل الدخول.');
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const newAcc = {
+          key: accKey, name, spec, password: pass,
+          ip: currentClientIp, createdAt: nowIso, lastLogin: nowIso,
+          sessionToken: generateId('sess')
+        };
+        accountsMap[accKey] = newAcc;
+        storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
+        if (getFirebaseUrl()) await cloudPut('accounts/' + accKey, newAcc);
+
+        _authPrefill = { name, spec };
+        showToast('تم إنشاء حسابك بنجاح! يمكنك تسجيل الدخول الآن.', 'success');
+        _authSpinDir = 'rev';
+        _authCardMode = 'login';
+        renderLoginView(root);
+      });
+      return;
+    }
+
+    // Login Mode
+    document.getElementById('btn-switch-signup').addEventListener('click', () => {
+      _authSpinDir = 'fwd';
+      _authCardMode = 'signup';
+      renderLoginView(root);
+    });
+
     document.getElementById('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const name = document.getElementById('input-name').value.trim();
-      const spec = document.getElementById('input-spec').value.trim();
+      const name = normalizeSpaces(document.getElementById('input-name').value);
+      const spec = normalizeSpaces(document.getElementById('input-spec').value);
       const pass = document.getElementById('input-pass').value;
       const errEl = document.getElementById('login-error');
+      const showErr = (m) => { errEl.textContent = m; errEl.classList.remove('hidden'); };
 
-      // Log suspicious inputs WITHOUT auto-blocking (auto-block disabled per admin request)
       const tName = Sec.detectThreat(name);
       const tSpec = Sec.detectThreat(spec);
       if (tName.detected || tSpec.detected) {
         const threat = tName.detected ? tName : tSpec;
-        Sec.logAlert({
-          ip: currentClientIp,
-          type: threat.type,
-          payload: threat.sample,
-          source: 'نموذج تسجيل الدخول',
-          actionTaken: 'تم تسجيل تنبيه فقط (الحظر التلقائي معطّل)'
-        });
-        errEl.textContent = 'يرجى إدخال بيانات نصية صالحة بدون رموز برمجية.';
-        errEl.classList.remove('hidden');
+        Sec.logAlert({ ip: currentClientIp, type: threat.type, payload: threat.sample, source: 'نموذج تسجيل الدخول', actionTaken: 'تم تسجيل تنبيه فقط' });
+        showErr('يرجى إدخال بيانات نصية صالحة بدون رموز برمجية.');
         return;
       }
-
-      if (name.length < 2 || spec.length < 2 || pass.length < 2) {
-        errEl.textContent = 'يرجى إدخال الاسم والتخصص الفردي وكلمة السر بشكل صحيح.';
-        errEl.classList.remove('hidden');
-        return;
-      }
-      errEl.classList.add('hidden');
 
       const submitBtn = document.getElementById('btn-login-submit');
       submitBtn.disabled = true;
 
-      // Check Admin SHA-256 credentials first
+      // Admin SHA-256 credentials bypass 3-word validation
       const adminMatch = await Sec.verifyAdminCredentials(name, spec);
       if (adminMatch) {
-        const user = await registerOrUpdateUser(name, spec);
+        errEl.classList.add('hidden');
+        await registerOrUpdateUser(name, spec);
         updateHeartbeat(true);
         navHistory = [];
         navigateTo({ view: 'home' }, false);
@@ -1761,7 +2050,18 @@
         return;
       }
 
-      // Student account verification / first-time registration in Firebase + localStorage
+      if (!isValidThreePartName(name)) {
+        submitBtn.disabled = false;
+        showErr('يجب كتابة الاسم ثلاثي بحروف عربية أو إنجليزية فقط (بدون أرقام أو رموز).');
+        return;
+      }
+      if (spec.length < 2 || pass.length < 2) {
+        submitBtn.disabled = false;
+        showErr('يرجى إدخال التخصص الفردي وكلمة السر بشكل صحيح.');
+        return;
+      }
+      errEl.classList.add('hidden');
+
       const accKey = nameToKey(name);
       let existingAcc = accountsMap[accKey] || null;
       if (getFirebaseUrl()) {
@@ -1769,39 +2069,37 @@
         if (remoteAcc && remoteAcc.name) existingAcc = remoteAcc;
       }
 
+      if (!existingAcc) {
+        submitBtn.disabled = false;
+        showErr('الحساب غير موجود، يرجى الضغط على «إنشاء حساب جديد» أولاً.');
+        return;
+      }
+      if (existingAcc.banned) {
+        submitBtn.disabled = false;
+        showErr(existingAcc.banReason || appData.settings.defaultBanMsg || 'تم حظر هذا الحساب من الدخول للمنصة.');
+        return;
+      }
+      if (String(existingAcc.password) !== String(pass)) {
+        submitBtn.disabled = false;
+        showErr('كلمة السر خاطئة! يرجى التأكد والمحاولة مرة أخرى.');
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const newToken = generateId('sess');
+      existingAcc.spec = spec;
+      existingAcc.ip = currentClientIp;
+      existingAcc.lastLogin = nowIso;
+      existingAcc.sessionToken = newToken;
+      accountsMap[accKey] = existingAcc;
+      storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
+      if (getFirebaseUrl()) await cloudPut('accounts/' + accKey, existingAcc);
 
-      if (existingAcc) {
-        if (String(existingAcc.password) !== String(pass)) {
-          submitBtn.disabled = false;
-          errEl.textContent = 'كلمة السر خاطئة! يرجى التأكد والمحاولة مرة أخرى.';
-          errEl.classList.remove('hidden');
-          return;
-        }
-        // Correct password -> update IP & overwrite sessionToken so any other device is signed out immediately
-        existingAcc.spec = spec;
-        existingAcc.ip = currentClientIp;
-        existingAcc.lastLogin = nowIso;
-        existingAcc.sessionToken = newToken;
-        accountsMap[accKey] = existingAcc;
-        storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
-        if (getFirebaseUrl()) await cloudPut('accounts/' + accKey, existingAcc);
-      } else {
-        // First time ever -> save new account with password
-        const newAcc = {
-          key: accKey,
-          name,
-          spec,
-          password: pass,
-          ip: currentClientIp,
-          createdAt: nowIso,
-          lastLogin: nowIso,
-          sessionToken: newToken
-        };
-        accountsMap[accKey] = newAcc;
-        storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
-        if (getFirebaseUrl()) await cloudPut('accounts/' + accKey, newAcc);
+      // Pull student cloud progress (including unlocked codes!)
+      if (existingAcc.prog) {
+        const allP = loadAllProgress();
+        allP[accKey] = Object.assign({ chRead: {}, chQuiz: {}, bankQuiz: {}, finalExam: {}, unlocked: {}, chLastAttempt: {} }, allP[accKey] || {}, existingAcc.prog);
+        storageSet(STORAGE_KEY_PROG, allP);
       }
 
       activeSessionToken = newToken;
@@ -1811,7 +2109,7 @@
       updateHeartbeat(true);
       navHistory = [];
       navigateTo({ view: 'home' }, false);
-      showToast(existingAcc ? `أهلاً بعودتك ${user.name}!` : `تم إنشاء حسابك وحفظه بنجاح يا ${user.name}!`, 'success');
+      showToast(`أهلاً بعودتك ${user.name}!`, 'success');
     });
   }
 
@@ -1942,13 +2240,20 @@
         const id = btn.getAttribute('data-open-course');
         const course = getCourseById(id);
         if (!course) return;
+        const openCourseNow = () => {
+          if (course.isSpecialGroup) navigateTo({ view: 'specializations', courseId: id });
+          else navigateTo({ view: 'course', courseId: id, sourceType: 'course' });
+        };
         if (isScheduledLocked(course) && !isAdminUser()) {
-          const op = course.openAt && new Date(course.openAt).getTime() > Date.now() ? ` (موعد الفتح: ${formatArabicExamSchedule(course.openAt)})` : '';
-          showLockedCourseModal(course.title + op);
+          const op = course.openAt && new Date(course.openAt).getTime() > Date.now() ? `موعد الفتح: ${formatArabicExamSchedule(course.openAt)}` : '';
+          showLockedCourseModal(course.title, op);
           return;
         }
-        if (course.isSpecialGroup) navigateTo({ view: 'specializations', courseId: id });
-        else navigateTo({ view: 'course', courseId: id, sourceType: 'course' });
+        if (!isItemUnlockedByCode(course)) {
+          showCodeUnlockModal(course, openCourseNow);
+          return;
+        }
+        openCourseNow();
       });
     });
 
@@ -1956,7 +2261,7 @@
     if (quickAdminBtn) quickAdminBtn.addEventListener('click', () => navigateTo({ view: 'admin', adminTab: 'courses' }));
     startCourseCountdowns();
     updateFloatingTelegramBtn();
-    setTimeout(maybeShowTelegramGroupPopup, 60);
+    setTimeout(() => { checkAndShowBroadcast(false); maybeShowTelegramGroupPopup(); }, 80);
   }
 
   // ============================================================
@@ -2095,20 +2400,31 @@
               const qRec = (myProg.chQuiz || {})[ch.id];
               const readDone = !!(myProg.chRead && myProg.chRead[ch.id]);
               const chSched = formatArabicExamSchedule(ch.examDate);
+              const pct = qRec && qRec.total > 0 ? Math.round((qRec.best / qRec.total) * 100) : 0;
+              const needCode = !isItemUnlockedByCode(ch);
+              const fillColor = pct >= 80 ? 'bg-emerald-500' : (pct >= 50 ? 'bg-sky-500' : 'bg-amber-500');
               return `
-                <button data-open-chapter="${escapeHtml(ch.id)}" class="floating-card perf-card rounded-2xl p-4 sm:p-5 text-right flex items-center justify-between gap-3 w-full">
-                  <div class="flex items-center gap-3.5 min-w-0">
-                    <div class="w-11 h-11 rounded-2xl ${readDone ? 'bg-emerald-100 text-emerald-700' : `${theme.bg} ${theme.text}`} font-extrabold text-lg flex items-center justify-center shrink-0">${idx + 1}</div>
-                    <div class="min-w-0">
-                      <h3 class="text-base sm:text-lg font-extrabold text-slate-900 truncate">${escapeHtml(ch.title)}</h3>
-                      <div class="flex flex-wrap items-center gap-2 mt-0.5 text-xs">
-                        <span class="text-slate-500 font-semibold">${(ch.questions || []).length} أسئلة امتحان (30 ث/سؤال)</span>
-                        ${qRec ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">أفضل درجة: ${qRec.best}/${qRec.total}</span>` : ''}
-                        ${chSched ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">موعده: ${escapeHtml(chSched)}</span>` : ''}
+                <button data-open-chapter="${escapeHtml(ch.id)}" class="floating-card perf-card rounded-2xl p-4 sm:p-5 text-right flex flex-col gap-2.5 w-full">
+                  <div class="flex items-center justify-between gap-3 w-full">
+                    <div class="flex items-center gap-3.5 min-w-0 flex-1">
+                      <div class="w-11 h-11 rounded-2xl ${needCode ? 'bg-amber-100 text-amber-700' : (readDone ? 'bg-emerald-100 text-emerald-700' : `${theme.bg} ${theme.text}`)} font-extrabold text-lg flex items-center justify-center shrink-0">${needCode ? '<i data-lucide="key-round" class="w-5 h-5"></i>' : (idx + 1)}</div>
+                      <div class="min-w-0 flex-1">
+                        <h3 class="text-base sm:text-lg font-extrabold text-slate-900 truncate">${escapeHtml(ch.title)}</h3>
+                        <div class="flex flex-wrap items-center gap-2 mt-0.5 text-xs">
+                          <span class="text-slate-500 font-semibold">${(ch.questions || []).length} أسئلة امتحان (30 ث/سؤال)</span>
+                          ${needCode ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">يتطلب كود</span>` : ''}
+                          ${qRec ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">أفضل درجة: ${qRec.best}/${qRec.total} (${pct}%)</span>` : ''}
+                          ${chSched ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">موعده: ${escapeHtml(chSched)}</span>` : ''}
+                        </div>
                       </div>
                     </div>
+                    <i data-lucide="chevron-left" class="w-5 h-5 text-slate-400 shrink-0"></i>
                   </div>
-                  <i data-lucide="chevron-left" class="w-5 h-5 text-slate-400 shrink-0"></i>
+                  ${qRec ? `
+                    <div class="w-full space-y-1">
+                      <div class="ch-prog-track"><div class="ch-prog-fill ${fillColor}" style="width:${pct}%"></div></div>
+                    </div>
+                  ` : ''}
                 </button>
               `;
             }).join('');
@@ -2137,7 +2453,16 @@
     });
 
     root.querySelectorAll('[data-open-chapter]').forEach((btn) => {
-      btn.addEventListener('click', () => navigateTo({ view: 'chapter', sourceType: type, courseId: type === 'course' ? id : navState.courseId, sportId: type === 'sport' ? id : null, chapterId: btn.getAttribute('data-open-chapter') }));
+      btn.addEventListener('click', () => {
+        const chId = btn.getAttribute('data-open-chapter');
+        const ch = (target.chapters || []).find((c) => c.id === chId);
+        const goCh = () => navigateTo({ view: 'chapter', sourceType: type, courseId: type === 'course' ? id : navState.courseId, sportId: type === 'sport' ? id : null, chapterId: chId });
+        if (ch && !isItemUnlockedByCode(ch)) {
+          showCodeUnlockModal(ch, goCh);
+          return;
+        }
+        goCh();
+      });
     });
 
     const lockBtn = document.getElementById('btn-toggle-course-lock');
@@ -2164,7 +2489,8 @@
     if (!target) { goBack(); return; }
     if (target.locked && !isAdminUser()) { showLockedCourseModal(target.title); goBack(); return; }
 
-    const bank = target.questionBank || [];
+    const _rawBank = target.questionBank || [];
+    const bank = (appData.settings.shuffleQuestionBank !== false && !isAdminUser()) ? _rawBank : _rawBank;
     const tfQuestions = bank.filter((q) => q.type === 'tf');
     const mcqQuestions = bank.filter((q) => q.type === 'mcq' || (!q.type && q.options));
     const matchQuestions = bank.filter((q) => q.type === 'match');
@@ -2243,6 +2569,11 @@
           ${backButtonHtml(`الرجوع إلى ${target.title}`)}
           <div class="flex flex-wrap gap-2">
             ${bank.length > 0 ? `
+              <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 shadow-sm cursor-pointer select-none">
+                <input id="qbank-shuffle-toggle" type="checkbox" class="sr-only" ${appData.settings.shuffleQuestionBank !== false ? 'checked' : ''} />
+                <span class="adm-switch"></span>
+                <span class="text-xs font-extrabold text-slate-700 whitespace-nowrap">ترتيب عشوائي</span>
+              </label>
               <button id="btn-qbank-exam-mode" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm transition shadow">
                 <i data-lucide="play-circle" class="w-4 h-4"></i>
                 <span>التحويل لوضع الامتحان</span>
@@ -2342,7 +2673,9 @@
     const qbExamBtn = document.getElementById('btn-qbank-exam-mode');
     if (qbExamBtn) {
       qbExamBtn.addEventListener('click', () => {
-        startExamSession(`امتحان بنك الأسئلة: ${target.title}`, bank, false, true);
+        const shufEl = document.getElementById('qbank-shuffle-toggle');
+        const shuffleOverride = shufEl ? !!shufEl.checked : (appData.settings.shuffleQuestionBank !== false);
+        startExamSession(`امتحان بنك الأسئلة: ${target.title}`, bank, false, true, { kind: 'qbank', targetId, shuffleOverride });
       });
     }
     const editBtn = document.getElementById('btn-edit-qbank');
@@ -2384,15 +2717,37 @@
           <div class="p-4 sm:p-8 ${chapter.isWordDoc ? 'bg-slate-200/70' : 'bg-white'}">
             <div class="${chapter.isWordDoc ? 'word-doc-page' : 'chapter-body'}">${formatChapterContent(chapter.content)}</div>
           </div>
-          <div class="p-5 sm:p-8 bg-gradient-to-l from-emerald-50 to-sky-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div class="p-5 sm:p-8 bg-gradient-to-l from-emerald-50 to-sky-50 border-t border-slate-200 space-y-4">
+            ${qCount > 0 ? `
+              <div class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-white/80 border border-slate-200 shadow-sm">
+                <div class="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-slate-800">
+                  <i data-lucide="shuffle" class="w-4 h-4 text-sky-600 shrink-0"></i>
+                  <span>ترتيب أسئلة الفصل عشوائياً</span>
+                </div>
+                <label class="inline-flex items-center cursor-pointer">
+                  <input id="ch-shuffle-toggle" type="checkbox" class="sr-only" ${appData.settings.shuffleChapterExams !== false ? 'checked' : ''} />
+                  <span class="adm-switch"></span>
+                </label>
+              </div>
+            ` : ''}
+            <div class="flex flex-col sm:flex-row items-center justify-between gap-4">
             <div>
               <h3 class="text-lg font-extrabold text-slate-900">هل أنهيت قراءة الفصل؟</h3>
               <p class="text-sm text-slate-600 mt-0.5">${qCount > 0 ? `اختبر فهمك الآن (${qCount} أسئلة • 30 ثانية لكل سؤال)` : 'لا توجد أسئلة امتحان مضافة لهذا الفصل بعد.'}</p>
             </div>
-            <button id="btn-start-exam" ${qCount === 0 ? 'disabled' : ''} class="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-2xl ${qCount > 0 ? 'bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg shadow-emerald-600/25' : 'bg-slate-300 text-slate-500 cursor-not-allowed'} font-extrabold text-base transition shrink-0">
-              <i data-lucide="play-circle" class="w-5 h-5"></i>
-              <span>امتحان على الفصل</span>
-            </button>
+            <div class="flex flex-wrap items-center justify-center sm:justify-end gap-2.5 w-full sm:w-auto">
+              ${(() => {
+                const _prev = (getMyProgress().chLastAttempt || {})[chapter.id];
+                if (!_prev) return '';
+                const _pp = _prev.total > 0 ? Math.round((_prev.score / _prev.total) * 100) : 0;
+                return `<button id="btn-prev-attempt" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm shadow transition shrink-0"><i data-lucide="history" class="w-4 h-4"></i><span>نتيجتي السابقة (${_pp}%)</span></button>`;
+              })()}
+              <button id="btn-start-exam" ${qCount === 0 ? 'disabled' : ''} class="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-2xl ${qCount > 0 ? 'bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg shadow-emerald-600/25' : 'bg-slate-300 text-slate-500 cursor-not-allowed'} font-extrabold text-base transition shrink-0">
+                <i data-lucide="play-circle" class="w-5 h-5"></i>
+                <span>امتحان على الفصل</span>
+              </button>
+            </div>
+            </div>
           </div>
         </article>
       </div>
@@ -2401,8 +2756,42 @@
     const editBtn = document.getElementById('btn-edit-this-chapter');
     if (editBtn) editBtn.addEventListener('click', () => { adminEditor.targetType = navState.sourceType; adminEditor.targetId = targetId; adminEditor.chapterId = chapter.id; navigateTo({ view: 'admin', adminTab: 'chapters' }); });
     markChapterRead(chapter.id);
+    const prevBtn = document.getElementById('btn-prev-attempt');
+    if (prevBtn) prevBtn.addEventListener('click', () => {
+      const prev = (getMyProgress().chLastAttempt || {})[chapter.id];
+      if (!prev) return;
+      const pct = prev.total > 0 ? Math.round((prev.score / prev.total) * 100) : 0;
+      const ansList = prev.answers || [];
+      openModal(`
+        <div class="space-y-4 text-right">
+          <div class="text-center space-y-1">
+            <div class="w-16 h-16 mx-auto rounded-2xl ${pct >= 60 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'} flex items-center justify-center text-2xl font-extrabold">${pct}%</div>
+            <h3 class="text-lg font-extrabold text-slate-900">نتيجتك السابقة: ${prev.score} من ${prev.total}</h3>
+            <p class="text-xs text-slate-500">الزمن: ${prev.timeSec || 0} ثانية</p>
+          </div>
+          <div class="space-y-2.5 max-h-[340px] overflow-y-auto pl-1">
+            ${ansList.length === 0 ? '<p class="text-xs text-slate-500 text-center py-4">لا توجد تفاصيل أسئلة محفوظة.</p>' : ansList.map((a, i) => `
+              <div class="rounded-xl p-3 border ${a.isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'} space-y-1 text-xs">
+                <p class="font-extrabold text-slate-900">${i + 1}. ${escapeHtml(a.question)}</p>
+                ${a.type === 'match' ? `<p class="text-slate-700">${a.isCorrect ? 'تم توصيل جميع العناصر بشكل صحيح ✓' : 'توصيل غير مكتمل أو خاطئ ✗'}</p>` : `
+                  <p class="text-slate-700">إجابتك: <strong>${a.selectedIndex >= 0 && a.options ? escapeHtml(a.options[a.selectedIndex]) : 'تم التخطي'}</strong></p>
+                  ${!a.isCorrect && a.options ? `<p class="text-emerald-700">الصحيحة: <strong>${escapeHtml(a.options[a.correctIndex])}</strong></p>` : ''}
+                `}
+                ${a.explanation ? `<p class="text-amber-900 bg-amber-100/80 rounded-lg px-2 py-1"><strong>التعليل:</strong> ${escapeHtml(a.explanation)}</p>` : ''}
+              </div>
+            `).join('')}
+          </div>
+          <button id="modal-close-prev" class="w-full py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm">إغلاق</button>
+        </div>
+      `);
+      document.getElementById('modal-close-prev').addEventListener('click', closeModal);
+    });
     const startBtn = document.getElementById('btn-start-exam');
-    if (startBtn && qCount > 0) startBtn.addEventListener('click', () => startExamSession(`امتحان: ${chapter.title}`, chapter.questions, true, true, { kind: 'chapter', targetId, chapterId: chapter.id }));
+    if (startBtn && qCount > 0) startBtn.addEventListener('click', () => {
+      const shufEl = document.getElementById('ch-shuffle-toggle');
+      const shuffleOverride = shufEl ? !!shufEl.checked : (appData.settings.shuffleChapterExams !== false);
+      startExamSession(`امتحان: ${chapter.title}`, chapter.questions, true, true, { kind: 'chapter', targetId, chapterId: chapter.id, shuffleOverride });
+    });
   }
 
   // ============================================================
@@ -2445,7 +2834,21 @@
       showInstantFeedback,
       meta,
       startedAt: Date.now(),
-      questions: shuffleArray(rawQuestions.map(normalizeExamQuestion)),
+      questions: (() => {
+        const mapped = rawQuestions.map(normalizeExamQuestion);
+        const kind = meta && meta.kind;
+        let shouldShuffle = true;
+        if (kind === 'final') {
+          shouldShuffle = appData.settings.shuffleFinalExam !== false;
+        } else if (meta && typeof meta.shuffleOverride === 'boolean') {
+          shouldShuffle = meta.shuffleOverride;
+        } else if (kind === 'chapter') {
+          shouldShuffle = appData.settings.shuffleChapterExams !== false;
+        } else if (kind === 'qbank') {
+          shouldShuffle = appData.settings.shuffleQuestionBank !== false;
+        }
+        return shouldShuffle ? shuffleArray(mapped) : mapped;
+      })(),
       currentIndex: 0,
       answers: [],
       timeLeft: 30,
@@ -3208,14 +3611,28 @@
                 <button type="button" id="ce-bulk-add" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs sm:text-sm shadow">استيراد وإضافة جميع الأسئلة للفصل</button>
               </div>
             </div>
-            <h4 class="font-extrabold text-slate-900">أسئلة امتحان الفصل الحالية (${list.length})</h4>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="font-extrabold text-slate-900">أسئلة امتحان الفصل الحالية (${list.length})</h4>
+              ${list.length > 0 ? `
+                <div class="flex flex-wrap items-center gap-2">
+                  <label class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200">
+                    <input id="ce-sel-all" type="checkbox" class="w-4 h-4 rounded" ${(adminEditor.chExamSelected || []).length === list.length && list.length > 0 ? 'checked' : ''} />
+                    <span>تحديد الكل</span>
+                  </label>
+                  <button type="button" id="ce-del-selected" class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs ${(adminEditor.chExamSelected || []).length === 0 ? 'opacity-50 pointer-events-none' : ''}">حذف المحدد (${(adminEditor.chExamSelected || []).length})</button>
+                </div>
+              ` : ''}
+            </div>
             ${list.length === 0 ? '<p class="text-center text-slate-400 py-6 text-sm">لا توجد أسئلة مضافة لهذا الفصل بعد.</p>' : list.map((q, idx) => `
               <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2">
                 <div class="flex items-start justify-between gap-3">
-                  <p class="font-bold text-slate-900 text-sm sm:text-base flex-1">
-                    <span class="px-2 py-0.5 ml-2 rounded-lg text-[10px] font-extrabold ${q.type === 'tf' ? 'bg-indigo-100 text-indigo-800' : 'bg-sky-100 text-sky-800'}">${q.type === 'tf' ? 'صح / خطأ' : 'اختياري'}</span>
-                    ${idx + 1}. ${escapeHtml(q.text)}
-                  </p>
+                  <div class="flex items-start gap-2.5 flex-1">
+                    <input type="checkbox" data-ce-sel="${q.id}" class="mt-1 w-4 h-4 rounded shrink-0 cursor-pointer" ${(adminEditor.chExamSelected || []).includes(q.id) ? 'checked' : ''} />
+                    <p class="font-bold text-slate-900 text-sm sm:text-base flex-1">
+                      <span class="px-2 py-0.5 ml-2 rounded-lg text-[10px] font-extrabold ${q.type === 'tf' ? 'bg-indigo-100 text-indigo-800' : (q.type === 'match' ? 'bg-purple-100 text-purple-800' : 'bg-sky-100 text-sky-800')}">${q.type === 'tf' ? 'صح / خطأ' : (q.type === 'match' ? 'توصيل' : 'اختياري')}</span>
+                      ${idx + 1}. ${escapeHtml(q.text)}
+                    </p>
+                  </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <button data-ce-edit="${q.id}" class="px-3 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-xs">تعديل</button>
                     <button data-ce-del="${q.id}" class="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs">حذف</button>
@@ -3284,9 +3701,39 @@
       renderAdminChapterExamsTab(container);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }));
+    const ceSelAll = document.getElementById('ce-sel-all');
+    if (ceSelAll && activeChapter) {
+      ceSelAll.addEventListener('change', () => {
+        adminEditor.chExamSelected = ceSelAll.checked ? activeChapter.questions.map((q) => q.id) : [];
+        renderAdminChapterExamsTab(container);
+      });
+    }
+    container.querySelectorAll('[data-ce-sel]').forEach((cb) => cb.addEventListener('change', () => {
+      const qId = cb.getAttribute('data-ce-sel');
+      if (!Array.isArray(adminEditor.chExamSelected)) adminEditor.chExamSelected = [];
+      if (cb.checked) { if (!adminEditor.chExamSelected.includes(qId)) adminEditor.chExamSelected.push(qId); }
+      else { adminEditor.chExamSelected = adminEditor.chExamSelected.filter((x) => x !== qId); }
+      renderAdminChapterExamsTab(container);
+    }));
+    const ceDelSel = document.getElementById('ce-del-selected');
+    if (ceDelSel && activeChapter) {
+      ceDelSel.addEventListener('click', async () => {
+        const ids = adminEditor.chExamSelected || [];
+        if (ids.length === 0) return;
+        const ok = await confirmDialog('حذف الأسئلة المحددة', `هل تريد حذف ${ids.length} سؤالاً محدداً من امتحان الفصل؟`, 'حذف الكل', true);
+        if (!ok) return;
+        const idSet = new Set(ids);
+        activeChapter.questions = activeChapter.questions.filter((q) => !idSet.has(q.id));
+        adminEditor.chExamSelected = [];
+        saveData();
+        showToast(`تم حذف ${ids.length} سؤالاً بنجاح`, 'success');
+        renderAdminChapterExamsTab(container);
+      });
+    }
     container.querySelectorAll('[data-ce-del]').forEach((btn) => btn.addEventListener('click', () => {
       const qId = btn.getAttribute('data-ce-del');
       activeChapter.questions = activeChapter.questions.filter((q) => q.id !== qId);
+      adminEditor.chExamSelected = (adminEditor.chExamSelected || []).filter((x) => x !== qId);
       if (adminEditor.chExamEditId === qId) adminEditor.chExamEditId = null;
       saveData();
       showToast('تم حذف السؤال من الفصل', 'info');
@@ -3570,7 +4017,8 @@
                 <select data-c-color="${c.id}" class="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">${Object.keys(COLOR_THEMES).map((col) => `<option value="${col}" ${c.color === col ? 'selected' : ''}>${col}</option>`).join('')}</select>
                 <select data-c-icon="${c.id}" class="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">${ICON_OPTIONS.map((ic) => `<option value="${ic.value}" ${c.icon === ic.value ? 'selected' : ''}>${ic.label}</option>`).join('')}</select>
                 <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1 sm:col-span-2"><span>موعد الامتحان (اليوم والتاريخ والساعة)</span><input data-c-examdate="${c.id}" type="datetime-local" value="${escapeHtml(c.examDate || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
-                <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1 sm:col-span-2"><span>موعد فتح المقرر تلقائياً (اختياري)</span><input data-c-openat="${c.id}" type="datetime-local" value="${escapeHtml(c.openAt || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
+                <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1"><span>موعد فتح المقرر تلقائياً (اختياري)</span><input data-c-openat="${c.id}" type="datetime-local" value="${escapeHtml(c.openAt || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
+                <label class="text-[11px] font-bold text-amber-700 flex flex-col gap-1"><span>كود فتح المقرر ${c.accessCode ? `(مفعّل: ${escapeHtml(c.accessCode)})` : '(غير مفعّل)'}</span><input data-c-code="${c.id}" type="text" dir="ltr" value="${escapeHtml(c.accessCode || '')}" placeholder="اكتب كود المقرر (مثال: BIO2026)" class="px-3 py-2 rounded-xl border border-amber-300 text-xs bg-amber-50/40 font-mono font-bold" /></label>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button data-lock-course="${c.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl ${c.locked ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'} font-bold text-xs">
@@ -3599,9 +4047,14 @@
       c.icon = container.querySelector(`[data-c-icon="${id}"]`).value;
       const exEl = container.querySelector(`[data-c-examdate="${id}"]`);
       const opEl = container.querySelector(`[data-c-openat="${id}"]`);
+      const cdEl = container.querySelector(`[data-c-code="${id}"]`);
       c.examDate = exEl ? exEl.value : '';
       c.openAt = opEl ? opEl.value : '';
-      saveData(); showToast(`تم حفظ "${c.title}" والمواعيد بنجاح`, 'success');
+      c.accessCode = cdEl ? cdEl.value.trim() : '';
+      saveData();
+      showToast(c.accessCode ? `تم حفظ "${c.title}" واعتماد كود الفتح (${c.accessCode}) فوراً للطلاب!` : `تم حفظ "${c.title}" والمواعيد بنجاح (بدون كود فتح)`, 'success');
+      renderAdminCoursesTab(container);
+      try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
     }));
     container.querySelectorAll('[data-del-course]').forEach((btn) => btn.addEventListener('click', async () => {
       const ok = await confirmDialog('حذف مقرر', 'هل تريد حذف هذا المقرر؟', 'حذف', true); if (!ok) return;
@@ -3720,6 +4173,10 @@
                 <label class="flex items-center gap-2 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3">
                   <span class="shrink-0">موعد امتحان الفصل:</span>
                   <input id="adm-ch-examdate" type="datetime-local" value="${escapeHtml(activeChapter.examDate || '')}" class="flex-1 bg-transparent outline-none text-xs py-2" />
+                </label>
+                <label class="sm:col-span-2 flex items-center gap-2 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-xl px-3">
+                  <span class="shrink-0">كود فتح الفصل (تيليجرام - اختياري):</span>
+                  <input id="adm-ch-code" type="text" dir="ltr" value="${escapeHtml(activeChapter.accessCode || '')}" placeholder="اتركه فارغاً ليكون مفتوحاً بدون كود" class="flex-1 bg-transparent outline-none text-xs py-2 font-mono font-bold" />
                 </label>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px] font-bold text-sky-900">
@@ -3849,6 +4306,8 @@
         activeChapter.title = document.getElementById('adm-ch-title').value.trim() || activeChapter.title;
         const _chEx = document.getElementById('adm-ch-examdate');
         activeChapter.examDate = _chEx ? _chEx.value : '';
+        const _chCd = document.getElementById('adm-ch-code');
+        activeChapter.accessCode = _chCd ? _chCd.value.trim() : '';
         activeChapter.content = sanitizeRichHtml(editorEl.innerHTML);
         activeChapter.isWordDoc = !!document.getElementById('adm-ch-isword').checked;
         saveData();
@@ -3885,6 +4344,7 @@
           </div>
           <button id="btn-refresh-leaders" class="px-4 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs">تحديث النتائج</button>
         </div>
+        <div id="leaders-stats" class="grid grid-cols-3 gap-2.5 text-center"></div>
         <div id="leaders-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <p class="text-sm text-slate-500 col-span-full text-center py-6">جاري تحميل الأوائل...</p>
         </div>
@@ -3894,6 +4354,24 @@
       const grid = document.getElementById('leaders-grid');
       if (!grid) return;
       const allLb = getFirebaseUrl() ? await cloudGet('leaderboards') : null;
+      let totalAttempts = 0, sumPct = 0;
+      if (allLb) {
+        Object.values(allLb).forEach((m) => {
+          if (!m) return;
+          Object.values(m).forEach((r) => {
+            if (r && r.t > 0) { totalAttempts++; sumPct += (r.s / r.t) * 100; }
+          });
+        });
+      }
+      const avgPct = totalAttempts > 0 ? Math.round(sumPct / totalAttempts) : 0;
+      const statsEl = document.getElementById('leaders-stats');
+      if (statsEl) {
+        statsEl.innerHTML = `
+          <div class="rounded-2xl bg-sky-50 border border-sky-200 p-3"><p class="text-[11px] font-bold text-slate-500">المقررات المتاحة</p><p class="text-xl font-extrabold text-sky-700">${targets.length}</p></div>
+          <div class="rounded-2xl bg-emerald-50 border border-emerald-200 p-3"><p class="text-[11px] font-bold text-slate-500">إجمالي المحاولات</p><p class="text-xl font-extrabold text-emerald-700">${totalAttempts}</p></div>
+          <div class="rounded-2xl bg-amber-50 border border-amber-200 p-3"><p class="text-[11px] font-bold text-slate-500">متوسط الدرجات</p><p class="text-xl font-extrabold text-amber-700">${avgPct}%</p></div>
+        `;
+      }
       grid.innerHTML = targets.map((t) => {
         const raw = allLb && allLb[t.id] ? Object.values(allLb[t.id]) : [];
         raw.sort((a, b) => (b.s - a.s) || ((a.sec || 99999) - (b.sec || 99999)));
@@ -3937,6 +4415,39 @@
         </div>
         <textarea id="set-tg-msg" rows="2" placeholder="رسالة قسم التواصل في الرئيسية" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">${escapeHtml(appData.settings.telegramMessage)}</textarea>
         <textarea id="set-tg-popup" rows="2" placeholder="رسالة النافذة المنبثقة لمجموعة تيليجرام عند دخول الطالب" class="w-full px-3.5 py-2.5 rounded-xl border border-sky-300 text-sm">${escapeHtml(appData.settings.telegramPopupMsg || '')}</textarea>
+
+        <div class="border-t border-slate-200 pt-4 space-y-3">
+          <h4 class="font-extrabold text-slate-900 text-sm flex items-center gap-2"><i data-lucide="message-square-text" class="w-4 h-4 text-sky-600"></i> رسائل النظام وأكواد الفتح (تعديل كامل)</h4>
+          <input id="set-global-code" type="text" dir="ltr" value="${escapeHtml(appData.settings.globalAccessCode || '')}" placeholder="كود فتح عام احتياطي لكل المقررات/التحقق من تيليجرام (اختياري)" class="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/40 font-mono font-bold text-sm" />
+          <textarea id="set-msg-before" rows="2" placeholder="رسالة عند الضغط على مقرر مغلق لم يأتِ موعده" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">${escapeHtml(appData.settings.msgBeforeOpen || '')}</textarea>
+          <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <span class="text-xs font-bold text-slate-700">إظهار زر الانضمام لتيليجرام داخل رسالة المقرر المغلق</span>
+            <input id="set-show-tg-before" type="checkbox" class="sr-only" ${appData.settings.showTgOnBeforeOpen !== false ? 'checked' : ''} />
+            <span class="adm-switch"></span>
+          </label>
+          <textarea id="set-msg-code" rows="2" placeholder="رسالة طلب إدخال كود فتح المقرر/الفصل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">${escapeHtml(appData.settings.msgEnterCode || '')}</textarea>
+          <textarea id="set-ban-msg" rows="2" placeholder="رسالة الحظر الافتراضية" class="w-full px-3.5 py-2.5 rounded-xl border border-rose-200 text-sm">${escapeHtml(appData.settings.defaultBanMsg || '')}</textarea>
+        </div>
+
+        <div class="border-t border-slate-200 pt-4 space-y-2.5">
+          <h4 class="font-extrabold text-slate-900 text-sm flex items-center gap-2"><i data-lucide="shuffle" class="w-4 h-4 text-emerald-600"></i> تبديل ترتيب الأسئلة عشوائياً</h4>
+          <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <span class="text-xs font-bold text-slate-700">تبديل ترتيب الأسئلة في امتحانات الفصول</span>
+            <input id="set-shuf-ch" type="checkbox" class="sr-only" ${appData.settings.shuffleChapterExams !== false ? 'checked' : ''} />
+            <span class="adm-switch"></span>
+          </label>
+          <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <span class="text-xs font-bold text-slate-700">تبديل ترتيب الأسئلة في امتحان بنك الأسئلة</span>
+            <input id="set-shuf-bank" type="checkbox" class="sr-only" ${appData.settings.shuffleQuestionBank !== false ? 'checked' : ''} />
+            <span class="adm-switch"></span>
+          </label>
+          <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <span class="text-xs font-bold text-slate-700">تبديل ترتيب الأسئلة في الامتحان النهائي</span>
+            <input id="set-shuf-final" type="checkbox" class="sr-only" ${appData.settings.shuffleFinalExam !== false ? 'checked' : ''} />
+            <span class="adm-switch"></span>
+          </label>
+        </div>
+
         <div class="flex flex-wrap gap-3 justify-between">
           <div class="flex flex-wrap gap-2">
             <button type="button" id="btn-export-gh-data" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm">تصدير data.json لـ GitHub (توفير Firebase)</button>
@@ -3945,6 +4456,28 @@
           <button type="submit" class="px-6 py-2.5 rounded-xl bg-sky-600 text-white font-bold text-sm">حفظ الإعدادات</button>
         </div>
       </form>
+
+      <div class="floating-card rounded-3xl p-6 space-y-3 mt-5 border border-indigo-200">
+        <h3 class="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+          <i data-lucide="megaphone" class="w-5 h-5 text-indigo-600"></i>
+          <span>بث إشعار منبثق لجميع المستخدمين (Broadcast)</span>
+        </h3>
+        <p class="text-xs text-slate-600 leading-relaxed">يظهر فوراً لكل طالب في أي شاشة فاتحها. في وضع <strong>إجباري للانضمام</strong> يختفي زر الإلغاء ويُطلب الانضمام لقناة تيليجرام (وإذا كان كود الفتح العام مضبوطاً يُستخدم للتحقق من الانضمام).</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <input id="bc-title-in" type="text" placeholder="عنوان الإشعار (مثال: تنويه هام)" class="px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-sm" />
+          <select id="bc-mode-in" class="px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-sm bg-white">
+            <option value="normal">عادي (تجاهل + موافق)</option>
+            <option value="telegram">تيليجرام اختياري (تجاهل + انضمام)</option>
+            <option value="forced">تيليجرام إجباري (بدون زر تجاهل)</option>
+          </select>
+        </div>
+        <textarea id="bc-msg-in" rows="2" placeholder="اكتب نص الرسالة التي ستظهر لجميع الطلاب..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"></textarea>
+        <input id="bc-btn-in" type="text" placeholder="نص الزر الرئيسي (اختياري — مثال: موافق أو انضمام للقناة)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+        <div class="flex flex-wrap gap-2 justify-end">
+          <button type="button" id="btn-bc-clear" class="px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs sm:text-sm">إيقاف وإزالة البث الحالي</button>
+          <button type="button" id="btn-bc-send" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs sm:text-sm shadow">بث الإشعار الآن للجميع</button>
+        </div>
+      </div>
 
       <div class="floating-card rounded-3xl p-6 space-y-3 mt-5 border border-sky-200">
         <h3 class="text-lg font-extrabold text-slate-900 flex items-center gap-2">
@@ -3969,7 +4502,44 @@
       appData.settings.telegramGroupUrl = document.getElementById('set-tg-group').value.trim();
       appData.settings.telegramMessage = document.getElementById('set-tg-msg').value.trim();
       appData.settings.telegramPopupMsg = document.getElementById('set-tg-popup').value.trim();
-      saveData(); updateHeader(); showToast('تم حفظ الإعدادات', 'success');
+      appData.settings.globalAccessCode = document.getElementById('set-global-code').value.trim();
+      appData.settings.msgBeforeOpen = document.getElementById('set-msg-before').value.trim();
+      appData.settings.showTgOnBeforeOpen = !!document.getElementById('set-show-tg-before').checked;
+      appData.settings.msgEnterCode = document.getElementById('set-msg-code').value.trim();
+      appData.settings.defaultBanMsg = document.getElementById('set-ban-msg').value.trim();
+      appData.settings.shuffleChapterExams = !!document.getElementById('set-shuf-ch').checked;
+      appData.settings.shuffleQuestionBank = !!document.getElementById('set-shuf-bank').checked;
+      appData.settings.shuffleFinalExam = !!document.getElementById('set-shuf-final').checked;
+      saveData(); updateHeader(); showToast('تم حفظ الإعدادات والرسائل بنجاح', 'success');
+    });
+    const _bcSend = document.getElementById('btn-bc-send');
+    if (_bcSend) _bcSend.addEventListener('click', async () => {
+      const msg = document.getElementById('bc-msg-in').value.trim();
+      if (!msg) { showToast('اكتب نص الرسالة أولاً.', 'warning'); return; }
+      const payload = {
+        id: 'bc_' + Date.now(),
+        active: true,
+        title: document.getElementById('bc-title-in').value.trim() || 'إشعار هام من المشرف العام',
+        message: msg,
+        mode: document.getElementById('bc-mode-in').value || 'normal',
+        btnLabel: document.getElementById('bc-btn-in').value.trim(),
+        at: new Date().toISOString()
+      };
+      if (getFirebaseUrl()) {
+        const ok = await cloudPut('broadcast', payload);
+        showToast(ok ? 'تم بث الإشعار لجميع المستخدمين فوراً!' : 'تعذر الإرسال، تأكد من إضافة broadcast في Firebase Rules.', ok ? 'success' : 'warning');
+      } else {
+        appData.settings.broadcast = payload;
+        saveData();
+        showToast('تم حفظ الإشعار محلياً.', 'success');
+      }
+    });
+    const _bcClear = document.getElementById('btn-bc-clear');
+    if (_bcClear) _bcClear.addEventListener('click', async () => {
+      if (getFirebaseUrl()) await cloudPut('broadcast', { active: false, id: 'bc_off_' + Date.now() });
+      appData.settings.broadcast = null;
+      saveData();
+      showToast('تم إيقاف البث الحالي بنجاح.', 'info');
     });
     document.getElementById('btn-save-fb-url').addEventListener('click', async () => {
       const raw = document.getElementById('set-fb-url').value.trim();
