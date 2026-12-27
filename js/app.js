@@ -14,6 +14,11 @@
   const STORAGE_KEY_SESSION = 'fsp_sport_portal_session_v1';
   const STORAGE_KEY_BROADCAST_DISMISSED = 'fsp_broadcast_dismissed_v1';
   const STORAGE_KEY_NEW_USER_TG_PENDING = 'fsp_new_user_tg_pending_v1';
+  const STORAGE_KEY_LIVE_EXAM_CACHE = 'fsp_live_exam_cache_v1';
+  const STORAGE_KEY_LIVE_EXAM_DONE = 'fsp_live_exam_done_v1';
+  const STORAGE_KEY_LIVE_EXAM_DISMISSED = 'fsp_live_exam_dismissed_v1';
+  const STORAGE_KEY_LIVE_EXAM_DRAFT = 'fsp_live_exam_draft_v1';
+  const STORAGE_KEY_LIVE_EXAM_LOCKED = 'fsp_live_exam_locked_v1';
 
   // Strict 3-word name validation: Arabic or English letters + spaces ONLY (no digits/symbols)
   function isValidThreePartName(name) {
@@ -1049,7 +1054,10 @@
     bankEditId: null,
     finalEditId: null,
     chExamEditId: null,
-    chExamSelected: []
+    chExamSelected: [],
+    liveEditId: null,
+    liveQType: 'mcq',
+    liveSelected: []
   };
 
   let examState = {
@@ -1279,7 +1287,7 @@
     if (!isAdminUser()) {
       const blockedNow = await checkMyBlockStatusFromCloud();
       if (blockedNow) return;
-      if (currentUser) checkAndShowBroadcast(false);
+      if (currentUser) { checkAndShowBroadcast(false); checkAndNotifyLiveExam(); }
     }
 
     if (isAdminUser() && navState.view === 'admin' && navState.adminTab === 'security' && getFirebaseUrl()) {
@@ -2195,6 +2203,153 @@
   }
 
   // ============================================================
+  // LIVE INTERACTIVE EXAM BROADCAST (Admin -> All Students)
+  // ============================================================
+  let _cachedLiveExam = storageGet(STORAGE_KEY_LIVE_EXAM_CACHE, null);
+  let _liveExamPopupShownId = null;
+
+  function isLiveExamWindowActive(le) {
+    if (!le || !le.active || !le.id || !Array.isArray(le.questions) || le.questions.length === 0) return false;
+    const now = Date.now();
+    if (le.startAt) {
+      const sTs = new Date(le.startAt).getTime();
+      if (!isNaN(sTs) && now < sTs) return false;
+    }
+    if (le.endAt) {
+      const eTs = new Date(le.endAt).getTime();
+      if (!isNaN(eTs) && now > eTs) return false;
+    }
+    return true;
+  }
+
+  function hasStudentFinishedLiveExam(examId) {
+    const done = storageGet(STORAGE_KEY_LIVE_EXAM_DONE, {});
+    return !!(examId && done[examId]);
+  }
+
+  function updateLiveExamHeaderBtn() {
+    const btn = document.getElementById('btn-live-exam-header');
+    if (!btn) return;
+    if (!currentUser || isAdminUser() || checkBlockedState() || !isLiveExamWindowActive(_cachedLiveExam) || hasStudentFinishedLiveExam(_cachedLiveExam.id)) {
+      btn.classList.add('hidden');
+      return;
+    }
+    btn.classList.remove('hidden');
+  }
+
+  async function tryEnterLiveExam(le) {
+    if (!le || !isLiveExamWindowActive(le)) {
+      showToast('هذا الامتحان غير متاح حالياً أو انتهى وقته.', 'warning');
+      updateLiveExamHeaderBtn();
+      return;
+    }
+    if (hasStudentFinishedLiveExam(le.id)) {
+      showToast('لقد أديت هذا الامتحان الفوري بالفعل.', 'info');
+      return;
+    }
+    const userKey = nameToKey(currentUser.name);
+    let lockedOut = false;
+    if (getFirebaseUrl()) {
+      const lockObj = await cloudGet(`liveExamLocks/${le.id}/${userKey}`);
+      lockedOut = !!(lockObj && lockObj.locked);
+      if (!lockedOut) {
+        const lMap = storageGet(STORAGE_KEY_LIVE_EXAM_LOCKED, {});
+        if (lMap[le.id]) { delete lMap[le.id]; storageSet(STORAGE_KEY_LIVE_EXAM_LOCKED, lMap); }
+      }
+    } else {
+      const lMap = storageGet(STORAGE_KEY_LIVE_EXAM_LOCKED, {});
+      lockedOut = !!lMap[le.id];
+    }
+    if (lockedOut) {
+      openModal(`
+        <div class="space-y-4 text-center py-2">
+          <div class="w-14 h-14 mx-auto rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center"><i data-lucide="lock" class="w-7 h-7"></i></div>
+          <h3 class="text-lg font-extrabold text-slate-900">تم إزالتك من الامتحان</h3>
+          <p class="text-sm text-slate-600 leading-relaxed">لقد خرجت من الامتحان مسبقاً. لا يمكنك الدخول مجدداً إلا بعد موافقة المشرف العام من لوحة «بث الامتحان».</p>
+          <button id="le-locked-ok" class="w-full py-2.5 rounded-xl bg-slate-900 text-white font-bold text-sm">حسناً</button>
+        </div>
+      `);
+      const okb = document.getElementById('le-locked-ok');
+      if (okb) okb.addEventListener('click', closeModal);
+      return;
+    }
+    const perQ = Math.max(5, Math.min(300, Number(le.timePerQ) || 30));
+    startExamSession(`امتحان فوري: ${le.title}`, le.questions, true, false, {
+      kind: 'live',
+      examId: le.id,
+      timePerQ: perQ,
+      shuffleOverride: true
+    });
+  }
+
+  function showLiveExamNotificationModal(le) {
+    if (!le || !isLiveExamWindowActive(le) || examState.active || _modalLocked) return;
+    const perQ = Math.max(5, Math.min(300, Number(le.timePerQ) || 30));
+    const endTxt = le.endAt ? formatArabicExamSchedule(le.endAt) : '';
+    openModal(`
+      <div class="space-y-4 text-center py-2">
+        <div class="w-16 h-16 mx-auto rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shadow-lg animate-pulse">
+          <i data-lucide="radio" class="w-8 h-8"></i>
+        </div>
+        <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-100 text-rose-800 text-xs font-extrabold">امتحان تفاعلي مباشر</div>
+        <h3 class="text-xl font-extrabold text-slate-900">بدأ الآن: ${escapeHtml(le.title)}</h3>
+        <p class="text-sm text-slate-600 leading-relaxed">
+          عدد الأسئلة: <strong>${le.questions.length}</strong> سؤال • الزمن لكل سؤال: <strong>${perQ}</strong> ثانية
+          ${endTxt ? `<br /><span class="text-xs text-rose-600 font-bold">ينتهي في: ${escapeHtml(endTxt)}</span>` : ''}
+        </p>
+        <p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-bold">تنبيه: الخروج من وضع ملء الشاشة أثناء الامتحان يُزيلك منه ولا يمكنك العودة إلا بموافقة المشرف.</p>
+        <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
+          <button id="le-popup-enter" class="flex-1 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-sm shadow">دخول الامتحان الآن</button>
+          <button id="le-popup-cancel" class="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm">إلغاء</button>
+        </div>
+      </div>
+    `);
+    const enBtn = document.getElementById('le-popup-enter');
+    const caBtn = document.getElementById('le-popup-cancel');
+    if (enBtn) enBtn.addEventListener('click', () => { closeModal(); tryEnterLiveExam(le); });
+    if (caBtn) caBtn.addEventListener('click', () => {
+      try { localStorage.setItem(STORAGE_KEY_LIVE_EXAM_DISMISSED, String(le.id)); } catch (e) {}
+      closeModal();
+      updateLiveExamHeaderBtn();
+      showToast('يمكنك الدخول للامتحان في أي وقت من زر «الامتحان» أعلى الصفحة بجانب تبديل الوضع.', 'info');
+    });
+  }
+
+  async function checkAndNotifyLiveExam() {
+    if (!currentUser || isAdminUser() || checkBlockedState()) { updateLiveExamHeaderBtn(); return; }
+    let le = _cachedLiveExam;
+    if (getFirebaseUrl()) {
+      const remote = await cloudGet('liveExam');
+      if (remote && remote.id) {
+        le = remote;
+        _cachedLiveExam = remote;
+        storageSet(STORAGE_KEY_LIVE_EXAM_CACHE, remote);
+      } else if (remote === null) {
+        le = null;
+        _cachedLiveExam = null;
+        storageSet(STORAGE_KEY_LIVE_EXAM_CACHE, null);
+      }
+    }
+    updateLiveExamHeaderBtn();
+    if (!isLiveExamWindowActive(le)) return;
+    if (hasStudentFinishedLiveExam(le.id)) return;
+    const dismissedId = (() => { try { return localStorage.getItem(STORAGE_KEY_LIVE_EXAM_DISMISSED); } catch (e) { return ''; } })();
+    if (dismissedId === String(le.id) || _liveExamPopupShownId === String(le.id)) return;
+    if (!_newUserTgModalActive && !_broadcastModalOpen && !examState.active) {
+      _liveExamPopupShownId = String(le.id);
+      showLiveExamNotificationModal(le);
+    }
+  }
+
+  const _leHdrBtn = document.getElementById('btn-live-exam-header');
+  if (_leHdrBtn) {
+    _leHdrBtn.addEventListener('click', () => {
+      if (_cachedLiveExam) tryEnterLiveExam(_cachedLiveExam);
+      else checkAndNotifyLiveExam();
+    });
+  }
+
+  // ============================================================
   // 2. HOME VIEW (6 Floating Cards with Lock Indicators + Telegram)
   // ============================================================
   function renderHomeView(root) {
@@ -2342,7 +2497,8 @@
     if (quickAdminBtn) quickAdminBtn.addEventListener('click', () => navigateTo({ view: 'admin', adminTab: 'courses' }));
     startCourseCountdowns();
     updateFloatingTelegramBtn();
-    setTimeout(() => { if (!maybeShowForcedNewUserTelegramPopup()) { checkAndShowBroadcast(false); maybeShowTelegramGroupPopup(); } }, 80);
+    updateLiveExamHeaderBtn();
+    setTimeout(() => { if (!maybeShowForcedNewUserTelegramPopup()) { checkAndNotifyLiveExam(); checkAndShowBroadcast(false); maybeShowTelegramGroupPopup(); } }, 80);
   }
 
   // ============================================================
@@ -2932,7 +3088,8 @@
       })(),
       currentIndex: 0,
       answers: [],
-      timeLeft: 30,
+      timePerQ: (meta && meta.timePerQ) ? Number(meta.timePerQ) : 30,
+      timeLeft: (meta && meta.timePerQ) ? Number(meta.timePerQ) : 30,
       timerInterval: null,
       finished: false
     };
@@ -2953,6 +3110,29 @@
 
   document.getElementById('btn-exit-exam').addEventListener('click', async () => {
     if (examState.finished) { closeExamOverlay(); return; }
+    if (examState.meta && examState.meta.kind === 'live' && !isAdminUser()) {
+      const ok = await confirmDialog(
+        'تحذير: الخروج من الامتحان الفوري',
+        'إذا وافقت على الخروج سيتم إزالتك من الامتحان فوراً ولن تتمكن من الدخول مرة أخرى إلا بموافقة المشرف العام.',
+        'موافقة (خروج وإلغاء)',
+        true
+      );
+      if (!ok) return;
+      const examId = examState.meta.examId;
+      const userKey = nameToKey(currentUser.name);
+      const lMap = storageGet(STORAGE_KEY_LIVE_EXAM_LOCKED, {});
+      lMap[examId] = 1;
+      storageSet(STORAGE_KEY_LIVE_EXAM_LOCKED, lMap);
+      if (getFirebaseUrl()) {
+        await cloudPut(`liveExamLocks/${examId}/${userKey}`, {
+          locked: true, name: currentUser.name, spec: currentUser.spec || '',
+          reason: 'خرج الطالب أثناء الامتحان', at: new Date().toISOString()
+        });
+      }
+      closeExamOverlay();
+      showToast('تم إزالتك من الامتحان الفوري. يمكنك طلب إعادة الدخول من المشرف العام.', 'warning');
+      return;
+    }
     const ok = await confirmDialog('الخروج من وضع الامتحان', 'هل أنت متأكد من الخروج من الامتحان الآن؟', 'نعم، خروج', true);
     if (ok) closeExamOverlay();
   });
@@ -2970,7 +3150,7 @@
     }
     trackEl.classList.remove('hidden');
     badgeEl.innerHTML = `<i data-lucide="timer" class="w-4 h-4 sm:w-5 sm:h-5"></i><span id="exam-timer-value">${examState.timeLeft}</span><span class="text-[11px] font-semibold">ث</span>`;
-    barEl.style.width = `${Math.max(0, (examState.timeLeft / 30) * 100)}%`;
+    barEl.style.width = `${Math.max(0, (examState.timeLeft / (examState.timePerQ || 30)) * 100)}%`;
     if (examState.timeLeft <= 10) {
       badgeEl.className = 'flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-rose-500/25 border border-rose-400 text-rose-300 font-extrabold text-base sm:text-xl min-w-[78px] sm:min-w-[100px] justify-center timer-pulse';
       barEl.className = 'h-full bg-rose-500 transition-all duration-1000 ease-linear';
@@ -2988,7 +3168,7 @@
     const q = examState.questions[idx];
     document.getElementById('exam-title').textContent = examState.title;
     document.getElementById('exam-progress-text').textContent = `السؤال ${idx + 1} من ${total}`;
-    examState.timeLeft = 30;
+    examState.timeLeft = examState.timePerQ || 30;
     updateTimerUI();
 
     const body = document.getElementById('exam-body');
@@ -3220,7 +3400,7 @@
           <h3 class="text-2xl font-extrabold text-white">حصلت على ${score} من ${total}</h3>
           <p class="text-xs text-slate-400">الزمن المستغرق: ${timeSec} ثانية</p>
         </div>
-        ${examState.meta && examState.meta.kind === 'final' ? `<div id="final-rank-box" class="rounded-2xl bg-sky-500/10 border border-sky-400/30 p-4 text-center text-sm text-sky-200 font-bold">جاري حساب ترتيبك على المنصة...</div>` : ''}
+        ${examState.meta && (examState.meta.kind === 'final' || examState.meta.kind === 'live') ? `<div id="final-rank-box" class="rounded-2xl bg-sky-500/10 border border-sky-400/30 p-4 text-center text-sm text-sky-200 font-bold">جاري حساب ترتيبك على المنصة...</div>` : ''}
         <div class="space-y-3 max-h-[340px] overflow-y-auto pl-1">
           ${examState.answers.map((ans, idx) => `
             <div class="rounded-2xl p-4 border ${ans.isCorrect ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-rose-500/10 border-rose-500/40'} text-right space-y-1.5">
@@ -3232,13 +3412,41 @@
           `).join('')}
         </div>
         <div class="flex flex-wrap items-center justify-center gap-3">
-          <button id="btn-retry-exam" class="px-6 py-3 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm">إعادة الامتحان</button>
+          ${examState.meta && examState.meta.kind === 'live' ? '' : `<button id="btn-retry-exam" class="px-6 py-3 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm">إعادة الامتحان</button>`}
           <button id="btn-finish-exam" class="px-6 py-3 rounded-2xl bg-white hover:bg-slate-100 text-slate-900 font-extrabold text-sm">العودة</button>
         </div>
       </div>
     `;
-    document.getElementById('btn-retry-exam').addEventListener('click', () => { examState.currentIndex = 0; examState.answers = []; examState.finished = false; renderExamQuestion(); });
+    const _retryBtn = document.getElementById('btn-retry-exam');
+    if (_retryBtn) _retryBtn.addEventListener('click', () => { examState.currentIndex = 0; examState.answers = []; examState.finished = false; renderExamQuestion(); });
     document.getElementById('btn-finish-exam').addEventListener('click', closeExamOverlay);
+    if (examState.meta && examState.meta.kind === 'live' && !isAdminUser()) {
+      const exId = examState.meta.examId;
+      const done = storageGet(STORAGE_KEY_LIVE_EXAM_DONE, {});
+      done[exId] = { score, total, timeSec, at: Date.now() };
+      storageSet(STORAGE_KEY_LIVE_EXAM_DONE, done);
+      updateLiveExamHeaderBtn();
+      if (getFirebaseUrl()) {
+        const uk = nameToKey(currentUser.name);
+        cloudPut(`liveExamResults/${exId}/${uk}`, {
+          n: currentUser.name, sp: currentUser.spec || '', s: score, t: total, sec: timeSec, at: new Date().toISOString()
+        }).then(() => cloudGet(`liveExamResults/${exId}`)).then((allRes) => {
+          const box = document.getElementById('final-rank-box');
+          if (!box) return;
+          const arr = allRes && typeof allRes === 'object' ? Object.entries(allRes).map(([k, v]) => Object.assign({ k }, v)) : [];
+          arr.sort((a, b) => (b.s - a.s) || ((a.sec || 99999) - (b.sec || 99999)));
+          const myRank = arr.findIndex((x) => x.k === uk) + 1;
+          const top3 = arr.slice(0, 3);
+          box.innerHTML = myRank > 0 ? `
+            <div class="space-y-2">
+              <p class="text-base sm:text-lg font-extrabold text-amber-300">ترتيبك في الامتحان الفوري: المركز ${myRank} من ${arr.length}</p>
+              <div class="flex flex-wrap justify-center gap-2 text-xs text-slate-200 pt-1">
+                ${top3.map((x, i) => `<span class="px-2.5 py-1 rounded-full bg-white/10 border border-white/15">${i + 1 === 1 ? '🥇' : i + 1 === 2 ? '🥈' : '🥉'} ${escapeHtml(x.n)} (${x.s}/${x.t})</span>`).join('')}
+              </div>
+            </div>` : 'تم حفظ نتيجتك بنجاح!';
+        });
+      }
+    }
     if (examState.meta && examState.meta.kind === 'final' && !isAdminUser()) {
       submitAndFetchLeaderboard(examState.meta.targetId, score, total, timeSec).then((lb) => {
         const box = document.getElementById('final-rank-box');
@@ -3269,6 +3477,7 @@
       { id: 'ch_exams', label: 'امتحانات الفصول', icon: 'timer' },
       { id: 'qbank', label: 'بنك الأسئلة', icon: 'library' },
       { id: 'final_exam', label: 'الامتحان النهائي', icon: 'graduation-cap' },
+      { id: 'live_exam', label: 'بث الامتحان', icon: 'radio' },
       { id: 'leaders', label: 'الأوائل والترتيب', icon: 'trophy' },
       { id: 'settings', label: 'الإعدادات', icon: 'settings' }
     ];
@@ -3323,6 +3532,7 @@
     else if (navState.adminTab === 'ch_exams') renderAdminChapterExamsTab(contentEl);
     else if (navState.adminTab === 'qbank') renderAdminQuestionListTab(contentEl, 'questionBank', 'بنك الأسئلة');
     else if (navState.adminTab === 'final_exam') renderAdminQuestionListTab(contentEl, 'finalExam', 'الامتحان النهائي (بدون مؤقت)');
+    else if (navState.adminTab === 'live_exam') renderAdminLiveExamTab(contentEl);
     else if (navState.adminTab === 'leaders') renderAdminLeadersTab(contentEl);
     else if (navState.adminTab === 'settings') renderAdminSettingsTab(contentEl);
   }
@@ -4411,6 +4621,294 @@
 
 
   // --- Admin Top 3 Leaders Tab ---
+  async function renderAdminLiveExamTab(container) {
+    let draft = storageGet(STORAGE_KEY_LIVE_EXAM_DRAFT, null);
+    if (!draft || typeof draft !== 'object') {
+      draft = _cachedLiveExam && _cachedLiveExam.id ? JSON.parse(JSON.stringify(_cachedLiveExam)) : {
+        id: 'le_' + Date.now(), active: false, title: 'امتحان تفاعلي مباشر',
+        timePerQ: 30, startAt: '', endAt: '', questions: []
+      };
+    }
+    if (!Array.isArray(draft.questions)) draft.questions = [];
+    const saveDraft = () => storageSet(STORAGE_KEY_LIVE_EXAM_DRAFT, draft);
+    const list = draft.questions;
+    const editingItem = adminEditor.liveEditId ? list.find((q) => q.id === adminEditor.liveEditId) : null;
+    const formType = editingItem ? (editingItem.type === 'tf' ? 'tf' : editingItem.type === 'match' ? 'match' : 'mcq') : (adminEditor.liveQType || 'mcq');
+    const selList = Array.isArray(adminEditor.liveSelected) ? adminEditor.liveSelected : [];
+
+    container.innerHTML = `
+      <div class="space-y-5">
+        <div class="floating-card rounded-3xl p-5 sm:p-6 space-y-4 border-2 ${draft.active ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900 flex items-center gap-2"><i data-lucide="radio" class="w-5 h-5 ${draft.active ? 'text-rose-600 animate-pulse' : 'text-slate-500'}"></i><span>بث امتحان تفاعلي مباشر</span></h3>
+              <p class="text-xs text-slate-600 mt-0.5">${draft.active ? 'الحالة: <strong class="text-rose-600">مباشر الآن للطلاب</strong>' : 'الحالة: غير مبثوث حالياً'}</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" id="le-btn-stop" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs">إيقاف البث</button>
+              <button type="button" id="le-btn-broadcast" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm shadow">بث الامتحان الآن للجميع</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label class="sm:col-span-2 text-xs font-bold text-slate-600 flex flex-col gap-1">
+              <span>عنوان الامتحان الفوري</span>
+              <input id="le-title" type="text" value="${escapeHtml(draft.title || '')}" class="px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-sm bg-white" />
+            </label>
+            <label class="text-xs font-bold text-slate-600 flex flex-col gap-1">
+              <span>وقت كل سؤال (ثانية)</span>
+              <input id="le-timeq" type="number" min="5" max="300" value="${Number(draft.timePerQ) || 30}" class="px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-sm bg-white" />
+            </label>
+            <div class="hidden lg:block"></div>
+            <label class="sm:col-span-2 text-xs font-bold text-slate-600 flex flex-col gap-1">
+              <span>وقت بداية البث (اختياري — اتركه فارغاً للبدء فوراً)</span>
+              <input id="le-start" type="datetime-local" value="${escapeHtml(draft.startAt || '')}" class="px-3.5 py-2 rounded-xl border border-slate-300 text-xs bg-white" />
+            </label>
+            <label class="sm:col-span-2 text-xs font-bold text-slate-600 flex flex-col gap-1">
+              <span>وقت نهاية الامتحان (اختياري)</span>
+              <input id="le-end" type="datetime-local" value="${escapeHtml(draft.endAt || '')}" class="px-3.5 py-2 rounded-xl border border-slate-300 text-xs bg-white" />
+            </label>
+          </div>
+        </div>
+
+        <form id="le-q-form" class="floating-card rounded-3xl p-5 sm:p-6 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="font-extrabold text-slate-900">${editingItem ? 'تعديل سؤال' : 'إضافة سؤال للامتحان الفوري'}</h4>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" data-le-qtype="mcq" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${formType === 'mcq' ? 'bg-sky-600 text-white border-sky-600' : 'bg-white text-slate-600 border-slate-300'}">اختياري</button>
+              <button type="button" data-le-qtype="tf" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${formType === 'tf' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600 border-slate-300'}">صح / خطأ</button>
+              <button type="button" data-le-qtype="match" class="px-3 py-1.5 rounded-xl text-xs font-bold border ${formType === 'match' ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-slate-600 border-slate-300'}">توصيل</button>
+            </div>
+          </div>
+          <textarea id="le-q-text" rows="2" required placeholder="نص السؤال..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-sm">${editingItem ? escapeHtml(editingItem.text) : ''}</textarea>
+          ${formType === 'match' ? `
+            <textarea id="le-q-pairs" rows="3" required placeholder="العمود أ => العمود ب" class="w-full px-3.5 py-2.5 rounded-xl border border-purple-300 text-sm">${editingItem && editingItem.pairs ? escapeHtml(editingItem.pairs.map((p) => p.left + ' => ' + p.right).join('\n')) : ''}</textarea>
+          ` : formType === 'tf' ? `
+            <select id="le-q-bool" class="px-4 py-2 rounded-xl border border-slate-300 bg-white font-bold text-sm">
+              <option value="true" ${!editingItem || editingItem.correctBool !== false ? 'selected' : ''}>صح ✓</option>
+              <option value="false" ${editingItem && editingItem.correctBool === false ? 'selected' : ''}>خطأ ✗</option>
+            </select>
+          ` : `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              ${[0, 1, 2, 3].map((i) => `<input id="le-q-opt-${i}" required type="text" placeholder="الاختيار (${['أ', 'ب', 'ج', 'د'][i]})" value="${editingItem && editingItem.options ? escapeHtml(editingItem.options[i] || '') : ''}" class="px-3 py-2 rounded-xl border border-slate-300 text-sm" />`).join('')}
+            </div>
+            <select id="le-q-cor" class="px-4 py-2 rounded-xl border border-slate-300 bg-white font-bold text-sm">
+              ${['أ', 'ب', 'ج', 'د'].map((l, i) => `<option value="${i}" ${editingItem && editingItem.correctIndex === i ? 'selected' : ''}>الصحيحة: (${l})</option>`).join('')}
+            </select>
+          `}
+          <textarea id="le-q-expl" rows="2" placeholder="التعليل / التفسير (اختياري)" class="w-full px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50/50 text-sm">${editingItem && editingItem.explanation ? escapeHtml(editingItem.explanation) : ''}</textarea>
+          <div class="flex flex-wrap justify-end gap-2">
+            ${editingItem ? '<button type="button" id="le-q-cancel" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>' : ''}
+            <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow">${editingItem ? 'حفظ التعديل' : 'إضافة السؤال'}</button>
+          </div>
+        </form>
+
+        <div class="floating-card rounded-3xl p-5 sm:p-6 space-y-3">
+          <div class="rounded-2xl p-4 space-y-2 border border-indigo-200 bg-indigo-50/40">
+            <h5 class="font-extrabold text-sm text-slate-900">استيراد أسئلة دفعة واحدة (Word / ذكاء اصطناعي)</h5>
+            <textarea id="le-bulk-text" rows="3" placeholder="الصق الأسئلة مفصولة بـ --- مع (الإجابة:) و(التعليل:)..." class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs"></textarea>
+            <div class="flex justify-end"><button type="button" id="le-bulk-add" class="px-4 py-1.5 rounded-xl bg-indigo-600 text-white font-bold text-xs">استيراد الأسئلة</button></div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <h4 class="font-extrabold text-slate-900">أسئلة الامتحان الفوري (${list.length})</h4>
+            ${list.length > 0 ? `
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200">
+                  <input id="le-sel-all" type="checkbox" class="w-4 h-4 rounded" ${selList.length === list.length ? 'checked' : ''} />
+                  <span>تحديد الكل</span>
+                </label>
+                <button type="button" id="le-del-sel" class="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold text-xs ${selList.length === 0 ? 'opacity-50 pointer-events-none' : ''}">حذف المحدد (${selList.length})</button>
+              </div>
+            ` : ''}
+          </div>
+          ${list.length === 0 ? '<p class="text-center text-slate-400 py-5 text-sm">لا توجد أسئلة مضافة بعد.</p>' : list.map((q, idx) => `
+            <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 flex items-start justify-between gap-3">
+              <div class="flex items-start gap-2.5 flex-1">
+                <input type="checkbox" data-le-sel="${q.id}" class="mt-1 w-4 h-4 rounded cursor-pointer" ${selList.includes(q.id) ? 'checked' : ''} />
+                <div class="text-sm font-bold text-slate-900">
+                  <span class="px-2 py-0.5 ml-1.5 rounded-lg text-[10px] font-extrabold ${q.type === 'tf' ? 'bg-indigo-100 text-indigo-800' : q.type === 'match' ? 'bg-purple-100 text-purple-800' : 'bg-sky-100 text-sky-800'}">${q.type === 'tf' ? 'صح/خطأ' : q.type === 'match' ? 'توصيل' : 'اختياري'}</span>
+                  ${idx + 1}. ${escapeHtml(q.text)}
+                </div>
+              </div>
+              <div class="flex gap-1.5 shrink-0">
+                <button type="button" data-le-edit="${q.id}" class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 font-bold text-xs">تعديل</button>
+                <button type="button" data-le-del="${q.id}" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 font-bold text-xs">حذف</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="floating-card rounded-3xl p-5 sm:p-6 space-y-4 border border-sky-200">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="font-extrabold text-slate-900">المشاركون والترتيب والسماح بإعادة الدخول</h4>
+            <button type="button" id="le-refresh-live" class="px-3.5 py-1.5 rounded-xl bg-sky-600 text-white font-bold text-xs">تحديث القائمة</button>
+          </div>
+          <div id="le-locks-wrap" class="space-y-2"><p class="text-xs text-slate-400">جاري تحميل حالة الطلاب...</p></div>
+          <div id="le-results-wrap" class="space-y-2"></div>
+        </div>
+      </div>
+    `;
+
+    const syncDraftMeta = () => {
+      draft.title = document.getElementById('le-title').value.trim() || 'امتحان تفاعلي مباشر';
+      draft.timePerQ = Math.max(5, Math.min(300, Number(document.getElementById('le-timeq').value) || 30));
+      draft.startAt = document.getElementById('le-start').value || '';
+      draft.endAt = document.getElementById('le-end').value || '';
+      saveDraft();
+    };
+    ['le-title', 'le-timeq', 'le-start', 'le-end'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('change', syncDraftMeta);
+    });
+
+    container.querySelectorAll('[data-le-qtype]').forEach((b) => b.addEventListener('click', () => {
+      adminEditor.liveQType = b.getAttribute('data-le-qtype'); adminEditor.liveEditId = null; renderAdminLiveExamTab(container);
+    }));
+    const cBtn = document.getElementById('le-q-cancel');
+    if (cBtn) cBtn.addEventListener('click', () => { adminEditor.liveEditId = null; renderAdminLiveExamTab(container); });
+
+    document.getElementById('le-q-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      syncDraftMeta();
+      const text = document.getElementById('le-q-text').value.trim();
+      const explanation = (document.getElementById('le-q-expl')?.value || '').trim();
+      if (!text) return;
+      let qObj = null;
+      if (formType === 'match') {
+        const pairs = (document.getElementById('le-q-pairs').value || '').split('\n').map((ln) => {
+          const p = ln.split('=>');
+          return p.length >= 2 ? { left: p[0].trim(), right: p.slice(1).join('=>').trim() } : null;
+        }).filter((x) => x && x.left && x.right);
+        if (pairs.length < 2) { showToast('أدخل زوجين على الأقل للتوصيل.', 'warning'); return; }
+        qObj = { id: editingItem ? editingItem.id : generateId('lq'), type: 'match', text, pairs, explanation };
+      } else if (formType === 'tf') {
+        qObj = { id: editingItem ? editingItem.id : generateId('lq'), type: 'tf', text, correctBool: document.getElementById('le-q-bool').value === 'true', explanation };
+      } else {
+        qObj = { id: editingItem ? editingItem.id : generateId('lq'), type: 'mcq', text, options: [0, 1, 2, 3].map((i) => document.getElementById(`le-q-opt-${i}`).value.trim()), correctIndex: parseInt(document.getElementById('le-q-cor').value, 10), explanation };
+      }
+      if (editingItem) {
+        const i = draft.questions.findIndex((q) => q.id === editingItem.id);
+        if (i >= 0) draft.questions[i] = qObj;
+        adminEditor.liveEditId = null;
+      } else {
+        draft.questions.push(qObj);
+      }
+      saveDraft();
+      showToast('تم حفظ السؤال في الامتحان الفوري', 'success');
+      renderAdminLiveExamTab(container);
+    });
+
+    document.getElementById('le-bulk-add').addEventListener('click', () => {
+      syncDraftMeta();
+      const items = parseBulkQuestions(document.getElementById('le-bulk-text').value);
+      if (!items.length) { showToast('لم يتم التعرف على أسئلة صالحة.', 'warning'); return; }
+      draft.questions.push(...items);
+      saveDraft();
+      showToast(`تم استيراد ${items.length} سؤال للامتحان الفوري!`, 'success');
+      renderAdminLiveExamTab(container);
+    });
+
+    const selAll = document.getElementById('le-sel-all');
+    if (selAll) selAll.addEventListener('change', () => {
+      adminEditor.liveSelected = selAll.checked ? draft.questions.map((q) => q.id) : [];
+      renderAdminLiveExamTab(container);
+    });
+    container.querySelectorAll('[data-le-sel]').forEach((cb) => cb.addEventListener('change', () => {
+      const id = cb.getAttribute('data-le-sel');
+      if (!Array.isArray(adminEditor.liveSelected)) adminEditor.liveSelected = [];
+      if (cb.checked) { if (!adminEditor.liveSelected.includes(id)) adminEditor.liveSelected.push(id); }
+      else { adminEditor.liveSelected = adminEditor.liveSelected.filter((x) => x !== id); }
+      renderAdminLiveExamTab(container);
+    }));
+    const delSel = document.getElementById('le-del-sel');
+    if (delSel) delSel.addEventListener('click', async () => {
+      if (!selList.length) return;
+      const ok = await confirmDialog('حذف الأسئلة المحددة', `هل تريد حذف ${selList.length} سؤالاً محدداً؟`, 'حذف', true);
+      if (!ok) return;
+      const setIds = new Set(selList);
+      draft.questions = draft.questions.filter((q) => !setIds.has(q.id));
+      adminEditor.liveSelected = [];
+      saveDraft();
+      renderAdminLiveExamTab(container);
+    });
+    container.querySelectorAll('[data-le-edit]').forEach((b) => b.addEventListener('click', () => { adminEditor.liveEditId = b.getAttribute('data-le-edit'); renderAdminLiveExamTab(container); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+    container.querySelectorAll('[data-le-del]').forEach((b) => b.addEventListener('click', () => {
+      const id = b.getAttribute('data-le-del');
+      draft.questions = draft.questions.filter((q) => q.id !== id);
+      adminEditor.liveSelected = selList.filter((x) => x !== id);
+      saveDraft();
+      renderAdminLiveExamTab(container);
+    }));
+
+    document.getElementById('le-btn-broadcast').addEventListener('click', async () => {
+      syncDraftMeta();
+      if (!draft.questions.length) { showToast('أضف سؤالاً واحداً على الأقل قبل البث!', 'warning'); return; }
+      draft.id = 'le_' + Date.now();
+      draft.active = true;
+      draft.updatedAt = new Date().toISOString();
+      saveDraft();
+      _cachedLiveExam = JSON.parse(JSON.stringify(draft));
+      storageSet(STORAGE_KEY_LIVE_EXAM_CACHE, _cachedLiveExam);
+      if (getFirebaseUrl()) {
+        const ok = await cloudPut('liveExam', draft);
+        showToast(ok ? 'تم بث الامتحان الفوري لجميع الطلاب الآن!' : 'تعذر البث، تأكد من إضافة liveExam في Firebase Rules.', ok ? 'success' : 'warning');
+      } else {
+        showToast('تم حفظ البث محلياً.', 'success');
+      }
+      renderAdminLiveExamTab(container);
+    });
+
+    document.getElementById('le-btn-stop').addEventListener('click', async () => {
+      draft.active = false;
+      saveDraft();
+      _cachedLiveExam = JSON.parse(JSON.stringify(draft));
+      storageSet(STORAGE_KEY_LIVE_EXAM_CACHE, _cachedLiveExam);
+      if (getFirebaseUrl()) await cloudPut('liveExam/active', false);
+      showToast('تم إيقاف بث الامتحان الفوري.', 'info');
+      renderAdminLiveExamTab(container);
+    });
+
+    const loadLiveStats = async () => {
+      const lw = document.getElementById('le-locks-wrap');
+      const rw = document.getElementById('le-results-wrap');
+      if (!lw || !rw) return;
+      if (!getFirebaseUrl()) { lw.innerHTML = '<p class="text-xs text-slate-400">يتطلب ربط Firebase لعرض الطلاب المباشرين.</p>'; return; }
+      const [locks, res] = await Promise.all([
+        cloudGet(`liveExamLocks/${draft.id}`),
+        cloudGet(`liveExamResults/${draft.id}`)
+      ]);
+      const lockArr = locks && typeof locks === 'object' ? Object.entries(locks).filter(([, v]) => v && v.locked) : [];
+      lw.innerHTML = `<p class="text-xs font-extrabold text-rose-700">الطلاب المزالون بسبب الخروج (${lockArr.length}):</p>` + (
+        lockArr.length === 0 ? '<p class="text-xs text-slate-400">لا يوجد طلاب خارج الامتحان حالياً.</p>' : lockArr.map(([uk, v]) => `
+          <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs">
+            <span class="font-bold text-slate-900">${escapeHtml(v.name || uk)} ${v.spec ? `(${escapeHtml(v.spec)})` : ''}</span>
+            <button type="button" data-le-unlock="${escapeHtml(uk)}" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">السماح بالدخول مجدداً</button>
+          </div>
+        `).join('')
+      );
+      lw.querySelectorAll('[data-le-unlock]').forEach((b) => b.addEventListener('click', async () => {
+        const uk = b.getAttribute('data-le-unlock');
+        await cloudPut(`liveExamLocks/${draft.id}/${uk}`, null);
+        showToast('تم السماح للطالب بالدخول مجدداً بنجاح!', 'success');
+        loadLiveStats();
+      }));
+
+      const resArr = res && typeof res === 'object' ? Object.values(res) : [];
+      resArr.sort((a, b) => (b.s - a.s) || ((a.sec || 99999) - (b.sec || 99999)));
+      rw.innerHTML = `<p class="text-xs font-extrabold text-emerald-700 pt-2">ترتيب الطلاب الذين أنهوا الامتحان (${resArr.length}):</p>` + (
+        resArr.length === 0 ? '<p class="text-xs text-slate-400">لا توجد نتائج مرسلة بعد.</p>' : resArr.map((r, i) => `
+          <div class="flex items-center justify-between p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs">
+            <span class="font-bold text-slate-900">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`} ${escapeHtml(r.n)} ${r.sp ? `(${escapeHtml(r.sp)})` : ''}</span>
+            <span class="font-extrabold text-emerald-700">${r.s}/${r.t} • ${r.sec || 0}ث</span>
+          </div>
+        `).join('')
+      );
+    };
+    loadLiveStats();
+    const rf = document.getElementById('le-refresh-live');
+    if (rf) rf.addEventListener('click', loadLiveStats);
+    try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+  }
+
   async function renderAdminLeadersTab(container) {
     const targets = [
       ...appData.courses.filter((c) => !c.isSpecialGroup),
