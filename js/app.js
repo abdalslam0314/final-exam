@@ -13,6 +13,7 @@
   const STORAGE_KEY_ACCOUNTS = 'fsp_sport_portal_accounts_v1';
   const STORAGE_KEY_SESSION = 'fsp_sport_portal_session_v1';
   const STORAGE_KEY_BROADCAST_DISMISSED = 'fsp_broadcast_dismissed_v1';
+  const STORAGE_KEY_NEW_USER_TG_PENDING = 'fsp_new_user_tg_pending_v1';
 
   // Strict 3-word name validation: Arabic or English letters + spaces ONLY (no digits/symbols)
   function isValidThreePartName(name) {
@@ -488,11 +489,17 @@
     backdrop.classList.remove('hidden');
     try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
   }
-  function closeModal() {
+  let _modalLocked = false;
+  function closeModal(force = false) {
+    if (_modalLocked && !force) return;
+    _modalLocked = false;
     document.getElementById('modal-backdrop').classList.add('hidden');
   }
   document.getElementById('modal-backdrop').addEventListener('click', (e) => {
-    if (e.target.id === 'modal-backdrop') closeModal();
+    if (e.target.id === 'modal-backdrop' && !_modalLocked) closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && _modalLocked) { e.preventDefault(); e.stopPropagation(); }
   });
 
   function confirmDialog(title, message, confirmLabel = 'تأكيد', danger = true) {
@@ -670,7 +677,7 @@
     const finishDismiss = () => {
       try { localStorage.setItem(STORAGE_KEY_BROADCAST_DISMISSED, String(bc.id)); } catch (e) {}
       _broadcastModalOpen = false;
-      closeModal();
+      closeModal(true);
     };
     const okBtn = document.getElementById('bc-btn-ok');
     const disBtn = document.getElementById('bc-btn-dismiss');
@@ -684,7 +691,7 @@
     if (tgBtn) tgBtn.addEventListener('click', () => { setTimeout(finishDismiss, 150); });
     if (tgForced && !gCode) {
       tgForced.addEventListener('click', () => {
-        setTimeout(() => { _broadcastModalOpen = false; closeModal(); }, 400);
+        setTimeout(() => { _broadcastModalOpen = false; closeModal(true); }, 400);
       });
     }
     if (vInput && vBtn && tgForced) {
@@ -704,8 +711,8 @@
         }
       });
     }
-    if (mode === 'forced' && overlay) {
-      overlay.onclick = (e) => { if (e.target === overlay) e.stopPropagation(); };
+    if (mode === 'forced') {
+      _modalLocked = true;
     }
   }
 
@@ -731,6 +738,8 @@
         telegramUsername: 'abdalslammostafa',
         telegramGroupUrl: 'https://t.me/abdalslammostafa',
         telegramPopupMsg: 'انضم الآن لمجموعة تيليجرام لمتابعة أحدث الملخصات ومواعيد الامتحانات والإشعارات المهمة أولاً بأول!',
+        newUserTgAlertTitle: 'تنبيه هام للمستخدم الجديد',
+        newUserTgAlertMsg: 'مرحباً بك في المنصة! لمتابعة الملخصات ومواعيد الامتحانات والحصول على أكواد فتح المقررات، يجب الانضمام إلى جروب التيليجرام أولاً للمتابعة.',
         telegramMessage: 'واجهت خطأ أو مشكلة في الموقع؟ تواصل معنا مباشرة عبر تيليجرام وسنعمل على حلها فوراً.',
         msgBeforeOpen: 'هذا المقرر مغلق حالياً من قبل المشرف العام. تابع قناة تيليجرام لمعرفة موعد الفتح وكود الدخول.',
         showTgOnBeforeOpen: true,
@@ -1369,6 +1378,53 @@
     for (let i = 0; i < s.length; i++) { h = ((h << 5) - h) + s.charCodeAt(i); h |= 0; }
     return String(h);
   }
+  let _newUserTgModalActive = false;
+  function maybeShowForcedNewUserTelegramPopup() {
+    if (_newUserTgModalActive || !currentUser || isAdminUser() || navState.view !== 'home' || checkBlockedState()) return false;
+    const accKey = nameToKey(currentUser.name);
+    const localPending = (() => { try { return localStorage.getItem(STORAGE_KEY_NEW_USER_TG_PENDING) === accKey; } catch (e) { return false; } })();
+    const accPending = !!(accountsMap[accKey] && accountsMap[accKey].isNewUserPendingTg);
+    if (!localPending && !accPending) return false;
+    _newUserTgModalActive = true;
+    _modalLocked = true;
+    const url = getTelegramGroupUrl();
+    const title = String(appData.settings.newUserTgAlertTitle || 'تنبيه هام للمستخدم الجديد').trim();
+    const msg = String(appData.settings.newUserTgAlertMsg || 'مرحباً بك في المنصة! يجب الانضمام إلى جروب التيليجرام أولاً للمتابعة والحصول على أكواد فتح المقررات ومواعيد الامتحانات.').trim();
+    openModal(`
+      <div class="text-center space-y-4 py-2">
+        <div class="w-16 h-16 mx-auto rounded-2xl bg-amber-100 text-amber-600 border-2 border-amber-300 flex items-center justify-center shadow-lg">
+          <i data-lucide="alert-triangle" class="w-8 h-8"></i>
+        </div>
+        <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">تنبيه</div>
+        <h3 class="text-xl font-extrabold text-slate-900">${escapeHtml(title)}</h3>
+        <p class="text-sm text-slate-600 leading-relaxed whitespace-pre-line">${escapeHtml(msg)}</p>
+        <div class="pt-2">
+          <a id="newuser-tg-join-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="w-full inline-flex items-center justify-center gap-2 py-3.5 rounded-2xl bg-[#229ED9] hover:bg-[#1b8ec4] text-white font-extrabold text-base text-center shadow-lg transition">
+            <svg viewBox="0 0 24 24" class="w-5 h-5 fill-current"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+            <span>الانضمام لجروب التيليجرام</span>
+          </a>
+        </div>
+      </div>
+    `);
+    const btn = document.getElementById('newuser-tg-join-btn');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        try { localStorage.removeItem(STORAGE_KEY_NEW_USER_TG_PENDING); } catch (e) {}
+        if (accountsMap[accKey]) {
+          accountsMap[accKey].isNewUserPendingTg = false;
+          storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
+          if (getFirebaseUrl()) cloudPut('accounts/' + accKey + '/isNewUserPendingTg', false);
+        }
+        setTimeout(() => {
+          _newUserTgModalActive = false;
+          closeModal(true);
+          showToast('أهلاً بك! نتمنى لك كل التوفيق.', 'success');
+        }, 250);
+      });
+    }
+    return true;
+  }
+
   function maybeShowTelegramGroupPopup() {
     if (_tgPopupShownThisSession || !currentUser || navState.view !== 'home' || checkBlockedState()) return;
     const msg = String(appData.settings.telegramPopupMsg || '').trim();
@@ -1615,14 +1671,24 @@
   function normalizeArabicSearch(s) {
     return String(s || '')
       .toLowerCase()
-      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/\u0640/g, '') // tatweel
+      .replace(/[\u064B-\u065F\u0670]/g, '') // tashkeel
       .replace(/[أإآٱ]/g, 'ا')
       .replace(/ة/g, 'ه')
       .replace(/ى/g, 'ي')
       .replace(/ؤ/g, 'و')
       .replace(/ئ/g, 'ي')
+      .replace(/[؟،.,!():;"'«»\-–—_\/\\[\]{}]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+  function stripArabicPrefix(w) {
+    if (!w || w.length <= 3) return w;
+    if (w.startsWith('وال') || w.startsWith('بال') || w.startsWith('كال') || w.startsWith('فال')) return w.slice(3);
+    if (w.startsWith('لل') && w.length > 4) return w.slice(2);
+    if (w.startsWith('ال') && w.length > 4) return w.slice(2);
+    if ((w.startsWith('و') || w.startsWith('ب') || w.startsWith('ف') || w.startsWith('ك') || w.startsWith('ل')) && w.length > 4) return w.slice(1);
+    return w;
   }
   function questionMatchesQuery(q, rawQuery) {
     const nq = normalizeArabicSearch(rawQuery);
@@ -1631,7 +1697,18 @@
     if (Array.isArray(q.options)) parts.push(...q.options);
     if (Array.isArray(q.pairs)) q.pairs.forEach((p) => { parts.push(p.left || '', p.right || ''); });
     const hay = normalizeArabicSearch(parts.join(' '));
-    return nq.split(' ').every((w) => hay.includes(w));
+    // 1. Direct full/partial phrase match
+    if (hay.includes(nq)) return true;
+    // 2. Smart multi-word + Arabic stem/prefix match
+    const qWords = nq.split(' ').filter(Boolean);
+    const hayWords = hay.split(' ').filter(Boolean);
+    const hayStems = hayWords.map(stripArabicPrefix);
+    return qWords.every((w) => {
+      if (hay.includes(w)) return true;
+      const sw = stripArabicPrefix(w);
+      if (sw.length >= 2 && hay.includes(sw)) return true;
+      return hayStems.some((hs) => hs.length >= 2 && (hs.includes(sw) || sw.includes(hs)));
+    });
   }
 
   // --- Dynamic Floating Back Button Controller ---
@@ -1995,11 +2072,13 @@
         const newAcc = {
           key: accKey, name, spec, password: pass,
           ip: currentClientIp, createdAt: nowIso, lastLogin: nowIso,
-          sessionToken: generateId('sess')
+          sessionToken: generateId('sess'),
+          isNewUserPendingTg: true
         };
         accountsMap[accKey] = newAcc;
         storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
         if (getFirebaseUrl()) await cloudPut('accounts/' + accKey, newAcc);
+        try { localStorage.setItem(STORAGE_KEY_NEW_USER_TG_PENDING, accKey); } catch (e) {}
 
         _authPrefill = { name, spec };
         showToast('تم إنشاء حسابك بنجاح! يمكنك تسجيل الدخول الآن.', 'success');
@@ -2094,6 +2173,9 @@
       storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
       if (getFirebaseUrl()) await cloudPut('accounts/' + accKey, existingAcc);
 
+      if (existingAcc.isNewUserPendingTg) {
+        try { localStorage.setItem(STORAGE_KEY_NEW_USER_TG_PENDING, accKey); } catch (e) {}
+      }
       // Pull student cloud progress (including unlocked codes!)
       if (existingAcc.prog) {
         const allP = loadAllProgress();
@@ -2260,7 +2342,7 @@
     if (quickAdminBtn) quickAdminBtn.addEventListener('click', () => navigateTo({ view: 'admin', adminTab: 'courses' }));
     startCourseCountdowns();
     updateFloatingTelegramBtn();
-    setTimeout(() => { checkAndShowBroadcast(false); maybeShowTelegramGroupPopup(); }, 80);
+    setTimeout(() => { if (!maybeShowForcedNewUserTelegramPopup()) { checkAndShowBroadcast(false); maybeShowTelegramGroupPopup(); } }, 80);
   }
 
   // ============================================================
@@ -4425,6 +4507,11 @@
             <span class="adm-switch"></span>
           </label>
           <textarea id="set-msg-code" rows="2" placeholder="رسالة طلب إدخال كود فتح المقرر/الفصل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">${escapeHtml(appData.settings.msgEnterCode || '')}</textarea>
+          <div class="p-3 rounded-xl bg-amber-50/70 border border-amber-300 space-y-2">
+            <p class="text-xs font-extrabold text-amber-900">رسالة تنبيه المستخدم الجديد الإجبارية (الانضمام لجروب التيليجرام أول دخول فقط):</p>
+            <input id="set-newuser-tg-title" type="text" value="${escapeHtml(appData.settings.newUserTgAlertTitle || '')}" placeholder="عنوان التنبيه (مثال: تنبيه هام للمستخدم الجديد)" class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-bold text-sm" />
+            <textarea id="set-newuser-tg-msg" rows="2" placeholder="محتوى رسالة الانضمام الإجباري للمستخدم الجديد..." class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-sm">${escapeHtml(appData.settings.newUserTgAlertMsg || '')}</textarea>
+          </div>
           <textarea id="set-ban-msg" rows="2" placeholder="رسالة الحظر الافتراضية" class="w-full px-3.5 py-2.5 rounded-xl border border-rose-200 text-sm">${escapeHtml(appData.settings.defaultBanMsg || '')}</textarea>
         </div>
 
@@ -4505,6 +4592,8 @@
       appData.settings.msgBeforeOpen = document.getElementById('set-msg-before').value.trim();
       appData.settings.showTgOnBeforeOpen = !!document.getElementById('set-show-tg-before').checked;
       appData.settings.msgEnterCode = document.getElementById('set-msg-code').value.trim();
+      appData.settings.newUserTgAlertTitle = document.getElementById('set-newuser-tg-title').value.trim() || 'تنبيه هام للمستخدم الجديد';
+      appData.settings.newUserTgAlertMsg = document.getElementById('set-newuser-tg-msg').value.trim();
       appData.settings.defaultBanMsg = document.getElementById('set-ban-msg').value.trim();
       appData.settings.shuffleChapterExams = !!document.getElementById('set-shuf-ch').checked;
       appData.settings.shuffleQuestionBank = !!document.getElementById('set-shuf-bank').checked;
