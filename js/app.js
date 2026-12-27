@@ -1917,10 +1917,10 @@
             ` : `
               <form id="login-form" class="space-y-3.5">
                 <div>
-                  <label for="input-name" class="block text-sm font-bold text-slate-700 mb-1">الاسم ثلاثي</label>
+                  <label for="input-name" class="block text-sm font-bold text-slate-700 mb-1">الاسم</label>
                   <div class="relative">
                     <i data-lucide="user" class="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2"></i>
-                    <input id="input-name" type="text" required maxlength="80" autocomplete="name" value="${escapeHtml(_authPrefill.name)}" placeholder="الاسم الأول الثاني الثالث..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
+                    <input id="input-name" type="text" required maxlength="80" autocomplete="name" value="${escapeHtml(_authPrefill.name)}" placeholder="اكتب اسمك المسجل به..." class="w-full pr-10 pl-4 py-3 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/15 outline-none transition text-slate-900 font-medium" />
                   </div>
                 </div>
                 <div>
@@ -2050,14 +2050,9 @@
         return;
       }
 
-      if (!isValidThreePartName(name)) {
+      if (name.length < 2 || spec.length < 2 || pass.length < 2) {
         submitBtn.disabled = false;
-        showErr('يجب كتابة الاسم ثلاثي بحروف عربية أو إنجليزية فقط (بدون أرقام أو رموز).');
-        return;
-      }
-      if (spec.length < 2 || pass.length < 2) {
-        submitBtn.disabled = false;
-        showErr('يرجى إدخال التخصص الفردي وكلمة السر بشكل صحيح.');
+        showErr('يرجى إدخال الاسم والتخصص الفردي وكلمة السر بشكل صحيح.');
         return;
       }
       errEl.classList.add('hidden');
@@ -2071,7 +2066,11 @@
 
       if (!existingAcc) {
         submitBtn.disabled = false;
-        showErr('الحساب غير موجود، يرجى الضغط على «إنشاء حساب جديد» أولاً.');
+        if (!isValidThreePartName(name)) {
+          showErr('الحساب غير موجود. لإنشاء حساب جديد اضغط «إنشاء حساب جديد» واكتب اسمك ثلاثي بدون أرقام أو رموز.');
+        } else {
+          showErr('الحساب غير موجود، يرجى الضغط على «إنشاء حساب جديد» أولاً.');
+        }
         return;
       }
       if (existingAcc.banned) {
