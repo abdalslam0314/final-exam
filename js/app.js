@@ -564,10 +564,23 @@
     `);
     document.getElementById('modal-ok-locked').addEventListener('click', closeModal);
   }
+  function showExamFinishedModal(title) {
+    openModal(`
+      <div class="space-y-4 text-center py-2">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-slate-800 text-amber-300 border border-amber-400/40 flex items-center justify-center">
+          <i data-lucide="flag" class="w-7 h-7"></i>
+        </div>
+        <h3 class="text-xl font-extrabold text-slate-900">انتهى الامتحان</h3>
+        <p class="text-sm text-slate-600 leading-relaxed">تم إغلاق مقرر <strong>${escapeHtml(title)}</strong> لانتهاء الامتحان من قِبل المشرف العام.</p>
+        <button id="modal-ok-exdone" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm">حسناً</button>
+      </div>
+    `);
+    document.getElementById('modal-ok-exdone').addEventListener('click', closeModal);
+  }
   function showCodeUnlockModal(item, onUnlocked) {
     const requiredCode = getEffectiveAccessCode(item);
     const globalFallback = String(appData.settings.globalAccessCode || '').trim();
-    const msg = String(appData.settings.msgEnterCode || 'برجاء إدخال كود المقرر/الفصل. ملحوظة: ستجد الكود على جروب تيليجرام.').trim();
+    const msg = String((item && item.customCodeMsg && item.customCodeMsg.trim()) || appData.settings.msgEnterCode || 'برجاء إدخال كود المقرر/الفصل. ملحوظة: ستجد الكود على جروب تيليجرام.').trim();
     const tgUrl = getTelegramGroupUrl();
     openModal(`
       <div class="space-y-4 text-center py-2">
@@ -725,6 +738,7 @@
   function normalizeTarget(obj) {
     if (!obj) return obj;
     if (typeof obj.locked !== 'boolean') obj.locked = false;
+    if (typeof obj.examFinished !== 'boolean') obj.examFinished = false;
     if (!Array.isArray(obj.chapters)) obj.chapters = [];
     if (!Array.isArray(obj.questionBank)) obj.questionBank = [];
     if (!Array.isArray(obj.finalExam)) obj.finalExam = [];
@@ -2356,7 +2370,8 @@
     const cardsHtml = appData.courses.map((course, idx) => {
       normalizeTarget(course);
       const theme = COLOR_THEMES[course.color] || COLOR_THEMES.sky;
-      const isLocked = isScheduledLocked(course);
+      const isExamDone = !!course.examFinished;
+      const isLocked = isExamDone || isScheduledLocked(course);
       const schedLabel = formatArabicExamSchedule(course.examDate);
       const openLabel = course.openAt && new Date(course.openAt).getTime() > Date.now() ? formatArabicExamSchedule(course.openAt) : '';
       const count = course.isSpecialGroup ? `${appData.individualSports.length} ألعاب فردية` : `${course.chapters.length} فصول دراسية`;
@@ -2367,7 +2382,12 @@
               <i data-lucide="${isLocked ? 'lock' : escapeHtml(course.icon || 'book-open')}" class="w-7 h-7"></i>
             </div>
             <div class="flex flex-col items-end gap-1.5">
-              ${isLocked ? `
+              ${isExamDone ? `
+                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-extrabold bg-slate-900 text-amber-300 border border-amber-400/50">
+                  <i data-lucide="flag" class="w-3 h-3"></i>
+                  <span>انتهى الامتحان</span>
+                </span>
+              ` : isLocked ? `
                 <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-extrabold bg-rose-100 text-rose-700 border border-rose-200">
                   <i data-lucide="lock" class="w-3 h-3"></i>
                   <span>مغلق</span>
@@ -2395,7 +2415,7 @@
             ${openLabel ? `<div class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold"><i data-lucide="clock" class="w-3.5 h-3.5 shrink-0"></i><span>يُفتح: ${escapeHtml(openLabel)}</span></div>` : ''}
           </div>
           <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-bold ${isLocked ? 'text-rose-600' : 'text-sky-600'}">
-            <span>${isLocked ? (isAdminUser() ? 'مغلق للطلاب (معاينة المشرف)' : 'مغلق من قبل المشرف') : (course.isSpecialGroup ? 'استعراض الألعاب الفردية' : 'دخول إلى المقرر')}</span>
+            <span>${isExamDone ? (isAdminUser() ? 'انتهى الامتحان (معاينة المشرف)' : 'انتهى الامتحان') : isLocked ? (isAdminUser() ? 'مغلق للطلاب (معاينة المشرف)' : 'مغلق من قبل المشرف') : (course.isSpecialGroup ? 'استعراض الألعاب الفردية' : 'دخول إلى المقرر')}</span>
             <i data-lucide="${isLocked && !isAdminUser() ? 'lock' : 'chevron-left'}" class="w-4 h-4"></i>
           </div>
         </button>
@@ -2480,6 +2500,10 @@
           if (course.isSpecialGroup) navigateTo({ view: 'specializations', courseId: id });
           else navigateTo({ view: 'course', courseId: id, sourceType: 'course' });
         };
+        if (course.examFinished && !isAdminUser()) {
+          showExamFinishedModal(course.title);
+          return;
+        }
         if (isScheduledLocked(course) && !isAdminUser()) {
           const op = course.openAt && new Date(course.openAt).getTime() > Date.now() ? `موعد الفتح: ${formatArabicExamSchedule(course.openAt)}` : '';
           showLockedCourseModal(course.title, op);
@@ -2560,6 +2584,7 @@
   function renderCourseView(root, type, id) {
     const target = getCurrentTargetObj(type, id);
     if (!target) { navigateTo({ view: 'home' }, false); return; }
+    if (target.examFinished && !isAdminUser()) { showExamFinishedModal(target.title); goBack(); return; }
     if (target.locked && !isAdminUser()) { showLockedCourseModal(target.title); goBack(); return; }
 
     const theme = COLOR_THEMES[target.color] || COLOR_THEMES.sky;
@@ -4310,11 +4335,16 @@
                 <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1 sm:col-span-2"><span>موعد الامتحان (اليوم والتاريخ والساعة)</span><input data-c-examdate="${c.id}" type="datetime-local" value="${escapeHtml(c.examDate || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
                 <label class="text-[11px] font-bold text-slate-500 flex flex-col gap-1"><span>موعد فتح المقرر تلقائياً (اختياري)</span><input data-c-openat="${c.id}" type="datetime-local" value="${escapeHtml(c.openAt || '')}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white" /></label>
                 <label class="text-[11px] font-bold text-amber-700 flex flex-col gap-1"><span>كود فتح المقرر ${c.accessCode ? `(مفعّل: ${escapeHtml(c.accessCode)})` : '(غير مفعّل)'}</span><input data-c-code="${c.id}" type="text" dir="ltr" value="${escapeHtml(c.accessCode || '')}" placeholder="اكتب كود المقرر (مثال: BIO2026)" class="px-3 py-2 rounded-xl border border-amber-300 text-xs bg-amber-50/40 font-mono font-bold" /></label>
+                <label class="text-[11px] font-bold text-sky-700 flex flex-col gap-1 sm:col-span-2 lg:col-span-4"><span>رسالة طلب الكود لهذا المقرر (اختياري — اتركها فارغة لاستخدام الرسالة العامة)</span><input data-c-codemsg="${c.id}" type="text" value="${escapeHtml(c.customCodeMsg || '')}" placeholder="مثال: برجاء إدخال كود مقرر علم الحركة الموجود على جروب تيليجرام..." class="px-3 py-2 rounded-xl border border-sky-200 text-xs bg-sky-50/30 font-medium" /></label>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button data-lock-course="${c.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl ${c.locked ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'} font-bold text-xs">
                   <i data-lucide="${c.locked ? 'unlock' : 'lock'}" class="w-3.5 h-3.5"></i>
                   <span>${c.locked ? 'فتح المقرر' : 'قفل'}</span>
+                </button>
+                <button data-exdone-course="${c.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl ${c.examFinished ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-amber-300'} font-bold text-xs">
+                  <i data-lucide="flag" class="w-3.5 h-3.5"></i>
+                  <span>${c.examFinished ? 'إلغاء انتهاء الامتحان' : 'انتهى الامتحان'}</span>
                 </button>
                 <button data-save-course="${c.id}" class="px-4 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs">حفظ</button>
                 ${!c.isSpecialGroup ? `<button data-del-course="${c.id}" class="px-3 py-2 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs">حذف</button>` : ''}
@@ -4330,6 +4360,12 @@
       showToast(c.locked ? `تم قفل "${c.title}"` : `تم فتح "${c.title}"`, c.locked ? 'warning' : 'success');
       renderAdminCoursesTab(container); try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
     }));
+    container.querySelectorAll('[data-exdone-course]').forEach((btn) => btn.addEventListener('click', () => {
+      const c = getCourseById(btn.getAttribute('data-exdone-course')); if (!c) return;
+      c.examFinished = !c.examFinished; saveData();
+      showToast(c.examFinished ? `تم قفل "${c.title}" وإظهار «انتهى الامتحان»` : `تم إلغاء حالة «انتهى الامتحان» لمقرر "${c.title}"`, c.examFinished ? 'warning' : 'success');
+      renderAdminCoursesTab(container); try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+    }));
     container.querySelectorAll('[data-save-course]').forEach((btn) => btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-save-course'); const c = getCourseById(id); if (!c) return;
       c.title = container.querySelector(`[data-c-title="${id}"]`).value.trim() || c.title;
@@ -4339,9 +4375,11 @@
       const exEl = container.querySelector(`[data-c-examdate="${id}"]`);
       const opEl = container.querySelector(`[data-c-openat="${id}"]`);
       const cdEl = container.querySelector(`[data-c-code="${id}"]`);
+      const cmEl = container.querySelector(`[data-c-codemsg="${id}"]`);
       c.examDate = exEl ? exEl.value : '';
       c.openAt = opEl ? opEl.value : '';
       c.accessCode = cdEl ? cdEl.value.trim() : '';
+      c.customCodeMsg = cmEl ? cmEl.value.trim() : '';
       saveData();
       showToast(c.accessCode ? `تم حفظ "${c.title}" واعتماد كود الفتح (${c.accessCode}) فوراً للطلاب!` : `تم حفظ "${c.title}" والمواعيد بنجاح (بدون كود فتح)`, 'success');
       renderAdminCoursesTab(container);
@@ -4427,7 +4465,10 @@
       <div class="space-y-5">
         <div class="floating-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <select id="adm-ch-target" class="px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-bold text-sm flex-1 max-w-sm">${buildTargetOptionsHtml(adminEditor.targetType, adminEditor.targetId)}</select>
-          <button id="btn-adm-add-chapter" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm">إضافة فصل جديد</button>
+          <div class="flex flex-wrap items-center gap-2">
+            ${target ? `<button id="btn-adm-toggle-exdone" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl ${target.examFinished ? 'bg-amber-500 hover:bg-amber-400 text-slate-950' : 'bg-slate-900 hover:bg-slate-800 text-amber-300'} font-extrabold text-xs sm:text-sm shadow"><i data-lucide="flag" class="w-4 h-4"></i><span>${target.examFinished ? 'إلغاء: انتهى الامتحان' : 'قفل المقرر: انتهى الامتحان'}</span></button>` : ''}
+            <button id="btn-adm-add-chapter" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm">إضافة فصل جديد</button>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -4527,6 +4568,16 @@
       </div>
     `;
 
+    const _exDoneBtn = document.getElementById('btn-adm-toggle-exdone');
+    if (_exDoneBtn && target) {
+      _exDoneBtn.addEventListener('click', () => {
+        target.examFinished = !target.examFinished;
+        saveData();
+        showToast(target.examFinished ? `تم قفل "${target.title}" وإظهار «انتهى الامتحان» للطلاب` : `تم إلغاء حالة «انتهى الامتحان» لمقرر "${target.title}"`, target.examFinished ? 'warning' : 'success');
+        renderAdminChaptersTab(container);
+        try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (err) {}
+      });
+    }
     document.getElementById('adm-ch-target').addEventListener('change', (e) => {
       const [t, id] = e.target.value.split(':');
       adminEditor.targetType = t; adminEditor.targetId = id; adminEditor.chapterId = null;
