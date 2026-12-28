@@ -19,6 +19,7 @@
   const STORAGE_KEY_LIVE_EXAM_DISMISSED = 'fsp_live_exam_dismissed_v1';
   const STORAGE_KEY_LIVE_EXAM_DRAFT = 'fsp_live_exam_draft_v1';
   const STORAGE_KEY_LIVE_EXAM_LOCKED = 'fsp_live_exam_locked_v1';
+  const STORAGE_KEY_ERROR_REPORTS = 'fsp_error_reports_v1';
 
   // Strict 3-word name validation: Arabic or English letters + spaces ONLY (no digits/symbols)
   function isValidThreePartName(name) {
@@ -2288,7 +2289,12 @@
       return;
     }
     const perQ = Math.max(5, Math.min(300, Number(le.timePerQ) || 30));
-    startExamSession(`امتحان فوري: ${le.title}`, le.questions, true, false, {
+    if (getFirebaseUrl() && currentUser && !isAdminUser()) {
+      cloudPut(`liveExamActive/${le.id}/${userKey}`, {
+        n: currentUser.name, sp: currentUser.spec || '', at: new Date().toISOString()
+      });
+    }
+    startExamSession(`امتحان فوري: ${le.title}`, le.questions, true, true, {
       kind: 'live',
       examId: le.id,
       timePerQ: perQ,
@@ -2596,6 +2602,11 @@
       <div class="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6 fade-in">
         <div class="flex flex-wrap items-center justify-between gap-3">
           ${backButtonHtml(type === 'sport' ? 'الرجوع للتخصصات الفردي' : 'الرجوع للرئيسية')}
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="btn-report-course-error" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs sm:text-sm transition shadow-sm">
+              <i data-lucide="flag" class="w-4 h-4"></i>
+              <span>الإبلاغ عن خطأ</span>
+            </button>
           ${isAdminUser() ? `
             <div class="flex flex-wrap gap-2">
               <button id="btn-toggle-course-lock" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl ${target.locked ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'bg-rose-600 hover:bg-rose-500 text-white'} font-bold text-sm transition shadow">
@@ -2608,6 +2619,7 @@
               </button>
             </div>
           ` : ''}
+          </div>
         </div>
 
         <div class="rounded-3xl bg-gradient-to-l ${theme.grad} text-white p-6 sm:p-8 shadow-xl flex items-center justify-between gap-4">
@@ -2711,7 +2723,7 @@
         }
         return;
       }
-      startExamSession(`الامتحان النهائي: ${target.title}`, target.finalExam, false, false, { kind: 'final', targetId: id, targetTitle: target.title });
+      startExamSession(`الامتحان النهائي: ${target.title}`, target.finalExam, false, true, { kind: 'final', targetId: id, targetTitle: target.title });
     });
 
     root.querySelectorAll('[data-open-chapter]').forEach((btn) => {
@@ -2738,6 +2750,56 @@
       });
     }
 
+    const repBtn = document.getElementById('btn-report-course-error');
+    if (repBtn) {
+      repBtn.addEventListener('click', () => {
+        openModal(`
+          <div class="space-y-4 text-right">
+            <div class="flex items-center gap-2.5">
+              <div class="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0"><i data-lucide="flag" class="w-5 h-5"></i></div>
+              <div>
+                <h3 class="text-lg font-extrabold text-slate-900">الإبلاغ عن خطأ</h3>
+                <p class="text-xs text-slate-500">المقرر: <strong>${escapeHtml(target.title)}</strong></p>
+              </div>
+            </div>
+            <textarea id="rep-msg-input" rows="4" placeholder="اكتب وصف الخطأ أو الملاحظة هنا ليصل للمشرف العام فوراً..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-rose-500 outline-none text-sm font-medium"></textarea>
+            <p id="rep-err-txt" class="hidden text-xs font-bold text-rose-600"></p>
+            <div class="flex items-center gap-2.5 pt-1">
+              <button id="rep-send-btn" type="button" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-sm shadow">إرسال</button>
+              <button id="rep-cancel-btn" type="button" class="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm">إلغاء</button>
+            </div>
+          </div>
+        `);
+        document.getElementById('rep-cancel-btn').addEventListener('click', closeModal);
+        document.getElementById('rep-send-btn').addEventListener('click', async () => {
+          const msg = document.getElementById('rep-msg-input').value.trim();
+          const errEl = document.getElementById('rep-err-txt');
+          if (msg.length < 3) {
+            errEl.textContent = 'يرجى كتابة تفاصيل الخطأ قبل الإرسال.';
+            errEl.classList.remove('hidden');
+            return;
+          }
+          const report = {
+            id: 'rep_' + Date.now(),
+            courseId: target.id,
+            courseTitle: target.title,
+            userName: currentUser ? currentUser.name : 'زائر',
+            userSpec: currentUser ? (currentUser.spec || '') : '',
+            message: msg,
+            at: new Date().toISOString(),
+            read: false
+          };
+          const localReps = storageGet(STORAGE_KEY_ERROR_REPORTS, {});
+          localReps[report.id] = report;
+          storageSet(STORAGE_KEY_ERROR_REPORTS, localReps);
+          if (getFirebaseUrl()) {
+            await cloudPut('errorReports/' + report.id, report);
+          }
+          closeModal();
+          showToast('تم إرسال بلاغك إلى المشرف العام بنجاح. شكراً لمساعدتك!', 'success');
+        });
+      });
+    }
     const mBtn = document.getElementById('btn-course-manage-ch');
     if (mBtn) mBtn.addEventListener('click', () => { adminEditor.targetType = type; adminEditor.targetId = id; adminEditor.chapterId = chapters[0] ? chapters[0].id : null; navigateTo({ view: 'admin', adminTab: 'chapters' }); });
   }
@@ -3503,6 +3565,7 @@
       { id: 'qbank', label: 'بنك الأسئلة', icon: 'library' },
       { id: 'final_exam', label: 'الامتحان النهائي', icon: 'graduation-cap' },
       { id: 'live_exam', label: 'بث الامتحان', icon: 'radio' },
+      { id: 'notifications', label: 'الإشعارات', icon: 'bell' },
       { id: 'leaders', label: 'الأوائل والترتيب', icon: 'trophy' },
       { id: 'settings', label: 'الإعدادات', icon: 'settings' }
     ];
@@ -3558,6 +3621,7 @@
     else if (navState.adminTab === 'qbank') renderAdminQuestionListTab(contentEl, 'questionBank', 'بنك الأسئلة');
     else if (navState.adminTab === 'final_exam') renderAdminQuestionListTab(contentEl, 'finalExam', 'الامتحان النهائي (بدون مؤقت)');
     else if (navState.adminTab === 'live_exam') renderAdminLiveExamTab(contentEl);
+    else if (navState.adminTab === 'notifications') renderAdminNotificationsTab(contentEl);
     else if (navState.adminTab === 'leaders') renderAdminLeadersTab(contentEl);
     else if (navState.adminTab === 'settings') renderAdminSettingsTab(contentEl);
   }
@@ -4672,6 +4736,86 @@
 
 
   // --- Admin Top 3 Leaders Tab ---
+  async function renderAdminNotificationsTab(container) {
+    container.innerHTML = `
+      <div class="floating-card rounded-3xl p-5 sm:p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-lg font-extrabold text-slate-900 flex items-center gap-2"><i data-lucide="bell" class="w-5 h-5 text-rose-600"></i><span>الإشعارات وبلاغات الأخطاء</span></h3>
+            <p class="text-xs text-slate-500 mt-0.5">رسائل الطلاب المرسلة من زر «الإبلاغ عن خطأ» داخل كل مقرر.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" id="notif-refresh" class="px-3.5 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs">تحديث الإشعارات</button>
+            <button type="button" id="notif-clear-all" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs">حذف الكل</button>
+          </div>
+        </div>
+        <div id="notif-list" class="space-y-3"><p class="text-xs text-slate-400 text-center py-6">جاري تحميل الإشعارات...</p></div>
+      </div>
+    `;
+    const loadReports = async () => {
+      const box = document.getElementById('notif-list');
+      if (!box) return;
+      let map = storageGet(STORAGE_KEY_ERROR_REPORTS, {});
+      if (getFirebaseUrl()) {
+        const remote = await cloudGet('errorReports');
+        if (remote && typeof remote === 'object') {
+          map = remote;
+          storageSet(STORAGE_KEY_ERROR_REPORTS, remote);
+        } else if (remote === null) {
+          map = {};
+        }
+      }
+      const arr = Object.values(map).filter((r) => r && r.message).sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
+      if (!arr.length) {
+        box.innerHTML = '<p class="text-center text-slate-400 py-8 text-sm font-bold">لا توجد إشعارات أو بلاغات أخطاء حالياً.</p>';
+        return;
+      }
+      box.innerHTML = arr.map((r) => `
+        <div class="p-4 rounded-2xl border ${r.read ? 'border-slate-200 bg-slate-50/70' : 'border-rose-300 bg-rose-50/40'} space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-900 text-amber-300 font-extrabold">${escapeHtml(r.courseTitle || 'مقرر')}</span>
+              <span class="font-extrabold text-slate-900">${escapeHtml(r.userName || 'طالب')}</span>
+              ${r.userSpec ? `<span class="text-slate-500">(${escapeHtml(r.userSpec)})</span>` : ''}
+              ${!r.read ? '<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">جديد</span>' : ''}
+            </div>
+            <span class="text-[11px] text-slate-500" dir="auto">${r.at ? new Date(r.at).toLocaleString('ar-EG') : ''}</span>
+          </div>
+          <p class="text-sm text-slate-800 leading-relaxed whitespace-pre-line bg-white/80 rounded-xl p-3 border border-slate-200">${escapeHtml(r.message)}</p>
+          <div class="flex flex-wrap justify-end gap-2">
+            ${!r.read ? `<button type="button" data-notif-read="${escapeHtml(r.id)}" class="px-3 py-1 rounded-lg bg-emerald-600 text-white font-bold text-xs">تمت القراءة</button>` : ''}
+            <button type="button" data-notif-del="${escapeHtml(r.id)}" class="px-3 py-1 rounded-lg bg-rose-50 text-rose-700 font-bold text-xs">حذف</button>
+          </div>
+        </div>
+      `).join('');
+      box.querySelectorAll('[data-notif-read]').forEach((b) => b.addEventListener('click', async () => {
+        const id = b.getAttribute('data-notif-read');
+        if (map[id]) map[id].read = true;
+        storageSet(STORAGE_KEY_ERROR_REPORTS, map);
+        if (getFirebaseUrl()) await cloudPut(`errorReports/${id}/read`, true);
+        loadReports();
+      }));
+      box.querySelectorAll('[data-notif-del]').forEach((b) => b.addEventListener('click', async () => {
+        const id = b.getAttribute('data-notif-del');
+        delete map[id];
+        storageSet(STORAGE_KEY_ERROR_REPORTS, map);
+        if (getFirebaseUrl()) await cloudPut(`errorReports/${id}`, null);
+        loadReports();
+      }));
+    };
+    loadReports();
+    document.getElementById('notif-refresh').addEventListener('click', loadReports);
+    document.getElementById('notif-clear-all').addEventListener('click', async () => {
+      const ok = await confirmDialog('حذف جميع الإشعارات', 'هل تريد حذف جميع بلاغات الأخطاء والإشعارات نهائياً؟', 'حذف الكل', true);
+      if (!ok) return;
+      storageSet(STORAGE_KEY_ERROR_REPORTS, {});
+      if (getFirebaseUrl()) await cloudPut('errorReports', null);
+      loadReports();
+      showToast('تم مسح جميع الإشعارات.', 'info');
+    });
+    try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+  }
+
   async function renderAdminLiveExamTab(container) {
     let draft = storageGet(STORAGE_KEY_LIVE_EXAM_DRAFT, null);
     if (!draft || typeof draft !== 'object') {
@@ -4793,7 +4937,8 @@
             <h4 class="font-extrabold text-slate-900">المشاركون والترتيب والسماح بإعادة الدخول</h4>
             <button type="button" id="le-refresh-live" class="px-3.5 py-1.5 rounded-xl bg-sky-600 text-white font-bold text-xs">تحديث القائمة</button>
           </div>
-          <div id="le-locks-wrap" class="space-y-2"><p class="text-xs text-slate-400">جاري تحميل حالة الطلاب...</p></div>
+          <div id="le-active-wrap" class="space-y-2"><p class="text-xs text-slate-400">جاري تحميل الطلاب داخل الامتحان...</p></div>
+          <div id="le-locks-wrap" class="space-y-2"></div>
           <div id="le-results-wrap" class="space-y-2"></div>
         </div>
       </div>
@@ -4919,14 +5064,20 @@
     });
 
     const loadLiveStats = async () => {
+      const aw = document.getElementById('le-active-wrap');
       const lw = document.getElementById('le-locks-wrap');
       const rw = document.getElementById('le-results-wrap');
-      if (!lw || !rw) return;
-      if (!getFirebaseUrl()) { lw.innerHTML = '<p class="text-xs text-slate-400">يتطلب ربط Firebase لعرض الطلاب المباشرين.</p>'; return; }
-      const [locks, res] = await Promise.all([
+      if (!aw || !lw || !rw) return;
+      if (!getFirebaseUrl()) { aw.innerHTML = '<p class="text-xs text-slate-400">يتطلب ربط Firebase لعرض الطلاب المباشرين.</p>'; return; }
+      const [actives, locks, res] = await Promise.all([
+        cloudGet(`liveExamActive/${draft.id}`),
         cloudGet(`liveExamLocks/${draft.id}`),
         cloudGet(`liveExamResults/${draft.id}`)
       ]);
+      const actArr = actives && typeof actives === 'object' ? Object.values(actives).filter((x) => x && x.n) : [];
+      aw.innerHTML = `<p class="text-xs font-extrabold text-sky-700">الطلاب داخل الامتحان الآن (${actArr.length}):</p>` + (
+        actArr.length === 0 ? '<p class="text-xs text-slate-400">لم يدخل أي طالب الامتحان بعد.</p>' : `<div class="flex flex-wrap gap-1.5">${actArr.map((a) => `<span class="px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-xs font-bold">${escapeHtml(a.n)}${a.sp ? ` (${escapeHtml(a.sp)})` : ''}</span>`).join('')}</div>`
+      );
       const lockArr = locks && typeof locks === 'object' ? Object.entries(locks).filter(([, v]) => v && v.locked) : [];
       lw.innerHTML = `<p class="text-xs font-extrabold text-rose-700">الطلاب المزالون بسبب الخروج (${lockArr.length}):</p>` + (
         lockArr.length === 0 ? '<p class="text-xs text-slate-400">لا يوجد طلاب خارج الامتحان حالياً.</p>' : lockArr.map(([uk, v]) => `
