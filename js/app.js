@@ -1092,8 +1092,15 @@
     const newVer = Date.now();
     storageSet(STORAGE_KEY_DATA, appData);
     storageSet(STORAGE_KEY_DATA_VER, newVer);
-    cloudPut('portalData', appData).then((ok) => {
-      if (ok) cloudPut('dataVersion', newVer);
+    if (!getFirebaseUrl()) return;
+    cloudPut('portalData', appData).then(async (ok) => {
+      if (!ok) ok = await cloudPut('portalData', appData);
+      if (ok) {
+        const vOk = await cloudPut('dataVersion', newVer);
+        if (!vOk) await cloudPut('dataVersion', newVer);
+      } else if (isAdminUser()) {
+        showToast('تعذّر رفع التعديل إلى Firebase — تحقق من الإنترنت وحاول الحفظ مرة أخرى.', 'warning');
+      }
     });
   }
   function saveUsers() { storageSet(STORAGE_KEY_USERS, usersList); }
@@ -1266,9 +1273,13 @@
     return false;
   }
 
+  let _syncInFlight = false;
   async function syncFromCloud(rerenderIfChanged = true, forceFull = false) {
     if (!getFirebaseUrl()) return;
     if (!forceFull && document.hidden) return;
+    if (_syncInFlight && !forceFull) return;
+    _syncInFlight = true;
+    try {
 
     let changed = false;
 
@@ -1321,8 +1332,11 @@
     if (changed && rerenderIfChanged) {
       if (examState.active) return;
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
-      if (navState.view === 'admin' && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
       render();
+    }
+    } finally {
+      _syncInFlight = false;
     }
   }
 
@@ -1842,9 +1856,12 @@
     const header = document.getElementById('app-header');
     if (!currentUser || navState.view === 'login' || checkBlockedState()) {
       header.classList.add('hidden');
+      const lb = document.getElementById('btn-live-exam-header');
+      if (lb) lb.classList.add('hidden');
       return;
     }
     header.classList.remove('hidden');
+    if (typeof updateLiveExamHeaderBtn === 'function') updateLiveExamHeaderBtn();
     document.getElementById('header-owner').textContent = appData.settings.ownerName || 'Cap.AbdAlslam Mostafa';
     document.getElementById('header-site-title').textContent = `${appData.settings.facultyTitle} • ${appData.settings.subtitle}`;
     const adminBtn = document.getElementById('btn-open-admin');
@@ -5394,25 +5411,29 @@
       }
     }
 
-    // 2. Background non-blocking IP detection + lightweight cloud version check
+    // 2. Parallel non-blocking IP detection + instant lightweight cloud version check
     (async () => {
       try {
-        const realIp = await detectClientIp();
-        if (currentUser && realIp) {
-          currentClientIp = realIp;
-          updateHeartbeat(true);
-        }
-        await checkMyBlockStatusFromCloud();
-        await syncFromCloud(true, false);
+        await Promise.allSettled([
+          (async () => {
+            const realIp = await detectClientIp();
+            if (currentUser && realIp) {
+              currentClientIp = realIp;
+              updateHeartbeat(true);
+            }
+            await checkMyBlockStatusFromCloud();
+          })(),
+          syncFromCloud(true, false)
+        ]);
       } catch (e) {}
     })();
 
-    // 3. Low-bandwidth periodic sync + 5-minute away auto-close (zero Firebase load when inactive!)
+    // 3. Fast low-bandwidth periodic sync (15s tiny ~15-byte version check) + 5-min away auto-close
     let _awaySinceMs = null;
     let _sessionSleeping = false;
     const AUTO_CLOSE_MS = 5 * 60 * 1000; // 5 minutes
     const _hbTimer = setInterval(() => { if (!_sessionSleeping && !document.hidden) updateHeartbeat(false); }, 180000);
-    const _syncTimer = setInterval(() => { if (!_sessionSleeping && !document.hidden) syncFromCloud(true, false); }, 60000);
+    const _syncTimer = setInterval(() => { if (!_sessionSleeping && !document.hidden) syncFromCloud(true, false); }, 15000);
 
     function showAutoSleepScreen() {
       _sessionSleeping = true;
@@ -5474,6 +5495,9 @@
     } catch (e) {}
   });
 
+  window.addEventListener('load', () => {
+    try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
+  });
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initApp);
   } else {

@@ -14,8 +14,10 @@
   <link rel="preconnect" href="https://unpkg.com" crossorigin />
   <link rel="preconnect" href="https://sportci-default-rtdb.firebaseio.com" crossorigin />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js" defer></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Tajawal:wght@400;500;700&family=Amiri:wght@400;700&display=swap" rel="stylesheet" />
@@ -115,6 +117,14 @@
   <!-- Toast Notifications -->
   <div id="toast-container"></div>
 
+  <script>
+    setTimeout(function() {
+      var r = document.getElementById('app-root');
+      if (r && r.innerHTML.indexOf('جاري تحميل المنصة') !== -1) {
+        r.innerHTML = '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#fff;font-family:Cairo,system-ui,sans-serif;text-align:center;padding:24px;"><div style="max-width:340px;background:#1e293b;border:1px solid #334155;border-radius:20px;padding:28px 22px;"><h2 style="margin:0 0 8px;font-size:18px;font-weight:800;">استغرق التحميل وقتاً أطول من المعتاد</h2><p style="margin:0 0 18px;font-size:13px;color:#cbd5e1;line-height:1.7;">قد تكون هناك نسخة قديمة محفوظة في المتصفح أو ضعف مؤقت في الإنترنت.</p><button onclick="location.replace(location.pathname+'?v='+Date.now())" style="width:100%;padding:12px;border:0;border-radius:12px;background:#0284c7;color:#fff;font-weight:800;font-size:14px;cursor:pointer;">إعادة التحميل (تحديث)</button></div></div>';
+      }
+    }, 5500);
+  </script>
   <script src="js/security.js"></script>
   <script src="js/app.js"></script>
 </body>
