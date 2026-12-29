@@ -9,6 +9,11 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>كلية علوم الرياضة | الفرقة الثالثة - قسم التدريب الرياضي</title>
+    <script>
+    window.__BOOT_ERRS = [];
+    window.addEventListener('error', function(e){ try{ window.__BOOT_ERRS.push(String(e.message||e.error||'error')); }catch(_){} });
+    window.addEventListener('unhandledrejection', function(e){ try{ window.__BOOT_ERRS.push(String((e.reason&&e.reason.message)||e.reason||'promise')); }catch(_){} });
+  </script>
   <script>try{if(localStorage.getItem('fsp_sport_portal_theme_v1')==='dark'){document.documentElement.setAttribute('data-theme','dark');}}catch(e){}</script>
   <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin />
   <link rel="preconnect" href="https://unpkg.com" crossorigin />
@@ -21,7 +26,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Tajawal:wght@400;500;700&family=Amiri:wght@400;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=20261229" />
 </head>
 <body class="antialiased">
 
@@ -121,11 +126,12 @@
     setTimeout(function() {
       var r = document.getElementById('app-root');
       if (r && r.innerHTML.indexOf('جاري تحميل المنصة') !== -1) {
-        r.innerHTML = '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#fff;font-family:Cairo,system-ui,sans-serif;text-align:center;padding:24px;"><div style="max-width:340px;background:#1e293b;border:1px solid #334155;border-radius:20px;padding:28px 22px;"><h2 style="margin:0 0 8px;font-size:18px;font-weight:800;">استغرق التحميل وقتاً أطول من المعتاد</h2><p style="margin:0 0 18px;font-size:13px;color:#cbd5e1;line-height:1.7;">قد تكون هناك نسخة قديمة محفوظة في المتصفح أو ضعف مؤقت في الإنترنت.</p><button onclick="location.replace(location.pathname+'?v='+Date.now())" style="width:100%;padding:12px;border:0;border-radius:12px;background:#0284c7;color:#fff;font-weight:800;font-size:14px;cursor:pointer;">إعادة التحميل (تحديث)</button></div></div>';
+        var errs = (window.__BOOT_ERRS || []).slice(0, 2).join(' | ');
+        r.innerHTML = '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#fff;font-family:Cairo,system-ui,sans-serif;text-align:center;padding:24px;"><div style="max-width:360px;background:#1e293b;border:1px solid #334155;border-radius:20px;padding:28px 22px;"><h2 style="margin:0 0 8px;font-size:18px;font-weight:800;">استغرق التحميل وقتاً أطول من المعتاد</h2><p style="margin:0 0 14px;font-size:13px;color:#cbd5e1;line-height:1.7;">قد تكون هناك بيانات قديمة محفوظة في المتصفح أو ضعف مؤقت في الإنترنت.</p>' + (errs ? '<p style="margin:0 0 14px;font-size:11px;color:#fda4af;background:rgba(244,63,94,.12);border:1px solid rgba(244,63,94,.3);border-radius:10px;padding:8px;direction:ltr;word-break:break-word;">' + errs.replace(/[<>]/g,'') + '</p>' : '') + '<button onclick="try{localStorage.removeItem('fsp_sport_portal_data_v2');localStorage.removeItem('fsp_sport_portal_data_ver_v1');}catch(e){}location.replace(location.pathname+'?v='+Date.now())" style="width:100%;padding:12px;border:0;border-radius:12px;background:#0284c7;color:#fff;font-weight:800;font-size:14px;cursor:pointer;margin-bottom:8px;">تحديث وإصلاح التحميل</button><button onclick="try{localStorage.clear();}catch(e){}location.replace(location.pathname+'?v='+Date.now())" style="width:100%;padding:10px;border:1px solid #475569;border-radius:12px;background:transparent;color:#cbd5e1;font-weight:700;font-size:12px;cursor:pointer;">مسح بيانات المتصفح والدخول من جديد</button></div></div>';
       }
-    }, 5500);
+    }, 5000);
   </script>
-  <script src="js/security.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/security.js?v=20261229"></script>
+  <script src="js/app.js?v=20261229"></script>
 </body>
 </html>

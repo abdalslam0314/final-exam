@@ -5389,6 +5389,18 @@
   async function initApp() {
     // 1. INSTANT FIRST PAINT (zero blank screen, zero waiting for network!)
     try {
+      if (!appData || typeof appData !== 'object' || !Array.isArray(appData.courses)) {
+        appData = getDefaultData();
+        storageSet(STORAGE_KEY_DATA, appData);
+      }
+      if (!appData.settings || typeof appData.settings !== 'object') {
+        appData.settings = getDefaultData().settings;
+      }
+      if (!Array.isArray(appData.individualSports)) appData.individualSports = [];
+      appData.courses.forEach(normalizeTarget);
+      appData.individualSports.forEach(normalizeTarget);
+      if (!ipSessions || typeof ipSessions !== 'object') ipSessions = {};
+      if (!accountsMap || typeof accountsMap !== 'object') accountsMap = {};
       currentClientIp = getDeviceId();
       // Check any saved session immediately (by device ID or last saved IP key)
       const savedKeys = Object.keys(ipSessions || {});
