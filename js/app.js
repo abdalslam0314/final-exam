@@ -20,6 +20,30 @@
   const STORAGE_KEY_LIVE_EXAM_DRAFT = 'fsp_live_exam_draft_v1';
   const STORAGE_KEY_LIVE_EXAM_LOCKED = 'fsp_live_exam_locked_v1';
   const STORAGE_KEY_ERROR_REPORTS = 'fsp_error_reports_v1';
+  const STORAGE_KEY_DELETED_ACCOUNTS = 'fsp_deleted_accounts_v1';
+  function isLocallyDeletedAccount(accKey) {
+    if (!accKey) return false;
+    const map = storageGet(STORAGE_KEY_DELETED_ACCOUNTS, {});
+    return !!(map && map[accKey] && map[accKey].deleted);
+  }
+  function markLocallyDeletedAccount(accKey, name) {
+    if (!accKey) return;
+    const map = storageGet(STORAGE_KEY_DELETED_ACCOUNTS, {}) || {};
+    map[accKey] = { deleted: true, name: String(name || ''), at: new Date().toISOString() };
+    storageSet(STORAGE_KEY_DELETED_ACCOUNTS, map);
+  }
+  async function isAccountDeletedAnywhere(accKey) {
+    if (!accKey) return false;
+    if (isLocallyDeletedAccount(accKey)) return true;
+    if (getFirebaseUrl()) {
+      const remoteDel = await cloudGet('deletedAccounts/' + accKey);
+      if (remoteDel && remoteDel.deleted) {
+        markLocallyDeletedAccount(accKey, remoteDel.name || '');
+        return true;
+      }
+    }
+    return false;
+  }
 
   // Strict 3-word name validation: Arabic or English letters + spaces ONLY (no digits/symbols)
   function isValidThreePartName(name) {
@@ -1137,32 +1161,52 @@
   async function registerOrUpdateUser(name, spec) {
     const isAdmin = await Sec.verifyAdminCredentials(name, spec);
     const now = new Date().toISOString();
-    const existingIdx = usersList.findIndex(
-      (u) => u.name.toLowerCase() === name.trim().toLowerCase() && u.ip === currentClientIp
-    );
     let userObj;
-    if (existingIdx >= 0) {
-      usersList[existingIdx].spec = spec.trim();
-      usersList[existingIdx].lastSeen = now;
-      usersList[existingIdx].active = true;
-      usersList[existingIdx].isAdmin = isAdmin;
-      usersList[existingIdx].visits = (usersList[existingIdx].visits || 1) + 1;
-      userObj = usersList[existingIdx];
-    } else {
+    if (isAdmin) {
+      // Remove any legacy admin records from activity log; admin is never logged
+      const hadAdmin = usersList.some((u) => u && u.isAdmin);
+      if (hadAdmin) {
+        usersList = usersList.filter((u) => u && !u.isAdmin);
+        saveUsers();
+      }
       userObj = {
-        id: generateId('usr'),
+        id: 'admin_session',
         name: name.trim(),
         spec: spec.trim(),
         ip: currentClientIp,
-        isAdmin,
+        isAdmin: true,
         active: true,
         visits: 1,
         firstSeen: now,
         lastSeen: now
       };
-      usersList.unshift(userObj);
+    } else {
+      const existingIdx = usersList.findIndex(
+        (u) => !u.isAdmin && u.name.toLowerCase() === name.trim().toLowerCase() && u.ip === currentClientIp
+      );
+      if (existingIdx >= 0) {
+        usersList[existingIdx].spec = spec.trim();
+        usersList[existingIdx].lastSeen = now;
+        usersList[existingIdx].active = true;
+        usersList[existingIdx].isAdmin = false;
+        usersList[existingIdx].visits = (usersList[existingIdx].visits || 1) + 1;
+        userObj = usersList[existingIdx];
+      } else {
+        userObj = {
+          id: generateId('usr'),
+          name: name.trim(),
+          spec: spec.trim(),
+          ip: currentClientIp,
+          isAdmin: false,
+          active: true,
+          visits: 1,
+          firstSeen: now,
+          lastSeen: now
+        };
+        usersList.unshift(userObj);
+      }
+      saveUsers();
     }
-    saveUsers();
 
     ipSessions[currentClientIp] = {
       name: userObj.name,
@@ -1177,7 +1221,7 @@
   }
 
   function updateHeartbeat(force = false) {
-    if (!currentUser) return;
+    if (!currentUser || currentUser.isAdmin || isAdminUser()) return;
     if (!force && document.hidden) return;
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -1208,7 +1252,7 @@
     if (remotePresence && typeof remotePresence === 'object') {
       const nowMs = Date.now();
       const merged = Object.values(remotePresence)
-        .filter((u) => u && u.name)
+        .filter((u) => u && u.name && !u.isAdmin)
         .map((u) => ({
           id: u.id || u.ip,
           name: u.name,
@@ -1796,7 +1840,31 @@
   }
 
   async function checkMyBlockStatusFromCloud() {
-    if (isAdminUser() || !getFirebaseUrl()) return false;
+    if (isAdminUser()) return false;
+    if (currentUser && currentUser.name) {
+      const accKey = nameToKey(currentUser.name);
+      const isDel = await isAccountDeletedAnywhere(accKey);
+      if (isDel) {
+        delete accountsMap[accKey];
+        storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
+        usersList = usersList.filter((u) => nameToKey(u.name || '') !== accKey);
+        saveUsers();
+        if (currentClientIp && ipSessions[currentClientIp]) {
+          delete ipSessions[currentClientIp];
+          saveIpSessions();
+        }
+        activeSessionToken = '';
+        currentUser = null;
+        try { localStorage.removeItem(STORAGE_KEY_SESSION); } catch (e) {}
+        try { localStorage.removeItem(STORAGE_KEY_NEW_USER_TG_PENDING); } catch (e) {}
+        navHistory = [];
+        navState = { view: 'login', courseId: null, sportId: null, chapterId: null, adminTab: 'users' };
+        render();
+        showToast('تم حذف حسابك نهائياً من المنصة من قِبل المشرف العام.', 'error');
+        return true;
+      }
+    }
+    if (!getFirebaseUrl()) return false;
     if (currentUser && currentUser.name) {
       const accBan = await cloudGet('accounts/' + nameToKey(currentUser.name) + '/banned');
       if (accBan && accBan.active) {
@@ -2098,6 +2166,11 @@
         const btn = document.getElementById('btn-signup-submit');
         btn.disabled = true;
         const accKey = nameToKey(name);
+        if (await isAccountDeletedAnywhere(accKey)) {
+          btn.disabled = false;
+          showErr('تم حذف هذا الحساب نهائياً من المنصة ولا يمكن إعادة التسجيل به مرة أخرى.');
+          return;
+        }
         let existingAcc = accountsMap[accKey] || null;
         if (getFirebaseUrl()) {
           const remoteAcc = await cloudGet('accounts/' + accKey);
@@ -2177,6 +2250,11 @@
       errEl.classList.add('hidden');
 
       const accKey = nameToKey(name);
+      if (await isAccountDeletedAnywhere(accKey)) {
+        submitBtn.disabled = false;
+        showErr('تم حذف هذا الحساب نهائياً من المنصة من قِبل المشرف العام ولا يمكنك الدخول إليه مرة أخرى.');
+        return;
+      }
       let existingAcc = accountsMap[accKey] || null;
       if (getFirebaseUrl()) {
         const remoteAcc = await cloudGet('accounts/' + accKey);
@@ -4254,7 +4332,8 @@
 
   // --- Admin Users Tab ---
   function renderAdminUsersTab(container) {
-    const activeNow = usersList.filter((u) => u.active).length;
+    const visibleUsers = usersList.filter((u) => u && !u.isAdmin);
+    const activeNow = visibleUsers.filter((u) => u.active).length;
     const allAccounts = Object.values(accountsMap || {}).sort((a, b) => String(b.lastLogin || '').localeCompare(String(a.lastLogin || '')));
 
     container.innerHTML = `
@@ -4285,7 +4364,7 @@
         <!-- Sub-tabs: Active Users Log vs All Registered Accounts -->
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex gap-2">
-            <button data-usr-sub="active" class="px-4 py-2 rounded-xl text-sm font-bold transition ${usersSubTab === 'active' ? 'bg-slate-900 text-white shadow' : 'bg-white text-slate-600 border border-slate-200'}">سجل المستخدمين (${usersList.length})</button>
+            <button data-usr-sub="active" class="px-4 py-2 rounded-xl text-sm font-bold transition ${usersSubTab === 'active' ? 'bg-slate-900 text-white shadow' : 'bg-white text-slate-600 border border-slate-200'}">سجل المستخدمين (${visibleUsers.length})</button>
             <button data-usr-sub="accounts" class="px-4 py-2 rounded-xl text-sm font-bold transition ${usersSubTab === 'accounts' ? 'bg-indigo-600 text-white shadow' : 'bg-white text-slate-600 border border-slate-200'}">الحسابات وكلمات السر (${allAccounts.length})</button>
           </div>
           <button id="btn-refresh-users" class="px-4 py-2 rounded-xl bg-sky-100 hover:bg-sky-200 text-sky-800 font-bold text-xs">تحديث الآن</button>
@@ -4301,7 +4380,7 @@
               <table class="w-full text-right text-sm">
                 <thead class="bg-slate-50 text-slate-600 text-xs font-extrabold"><tr><th class="p-3.5">الاسم</th><th class="p-3.5">التخصص الفردي</th><th class="p-3.5">IP</th><th class="p-3.5">الحالة</th><th class="p-3.5">إجراء</th></tr></thead>
                 <tbody>
-                  ${usersList.map((u) => `
+                  ${visibleUsers.map((u) => `
                     <tr class="border-b border-slate-100">
                       <td class="p-3.5 font-bold">${escapeHtml(u.name)} ${u.isAdmin ? '<span class="mr-1 px-2 py-0.5 rounded-full text-[10px] bg-amber-100 text-amber-800">مشرف</span>' : ''}</td>
                       <td class="p-3.5">${escapeHtml(u.spec)}</td>
@@ -4386,12 +4465,35 @@
     container.querySelectorAll('[data-acc-block]').forEach((b) => b.addEventListener('click', () => { const ip = b.getAttribute('data-acc-block'); const nm = b.closest('tr') ? (b.closest('tr').querySelector('td')?.textContent || '').trim() : ''; promptAndBanTarget(ip || '', nm, 'تم حظر حسابك من قبل إدارة المنصة').then((ok) => { if (ok) renderAdminUsersTab(container); }); }));
     container.querySelectorAll('[data-acc-del]').forEach((b) => b.addEventListener('click', async () => {
       const k = b.getAttribute('data-acc-del');
-      const ok = await confirmDialog('حذف حساب', 'هل تريد حذف هذا الحساب المسجل نهائياً؟', 'حذف', true);
+      const accRec = accountsMap[k] || {};
+      const accName = accRec.name || (b.closest('tr') ? (b.closest('tr').querySelector('td')?.textContent || '').trim() : k);
+      const ok = await confirmDialog(
+        'حذف حساب نهائياً',
+        `هل تريد حذف حساب «${accName}» نهائياً من المنصة؟ سيتم إخراج الطالب فوراً ومنعه من الدخول أو إعادة التسجيل بهذا الحساب مرة أخرى (بدون حظر الـ IP).`,
+        'حذف نهائي',
+        true
+      );
       if (!ok) return;
+
+      const delPayload = { deleted: true, name: accName, at: new Date().toISOString() };
+      markLocallyDeletedAccount(k, accName);
       delete accountsMap[k];
       storageSet(STORAGE_KEY_ACCOUNTS, accountsMap);
-      if (getFirebaseUrl()) await cloudPut('accounts/' + k, null);
-      showToast('تم حذف الحساب', 'info');
+
+      // Clean up matching presence entries (both locally and in Firebase)
+      const matchingUsers = usersList.filter((u) => u && nameToKey(u.name || '') === k);
+      usersList = usersList.filter((u) => u && nameToKey(u.name || '') !== k);
+      saveUsers();
+
+      if (getFirebaseUrl()) {
+        await Promise.all([
+          cloudPut('deletedAccounts/' + k, delPayload),
+          cloudPut('accounts/' + k, null),
+          ...matchingUsers.map((u) => cloudPut('presence/' + String(u.id || u.ip).replace(/[^a-zA-Z0-9_-]/g, '_'), null))
+        ]);
+      }
+
+      showToast(`تم حذف حساب «${accName}» نهائياً من المنصة والقاعدة.`, 'success');
       renderAdminUsersTab(container);
       try { if (window.lucide && lucide.createIcons) lucide.createIcons(); } catch (e) {}
     }));
